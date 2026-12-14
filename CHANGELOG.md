@@ -1,5 +1,15 @@
 # Changelog
 
+## 9.3.4 — 2026-12-14
+
+### Fixed
+- dnstt is now built from **v1.20220208.0**, the release SlowDNS apps such as HTTP Custom are made for.
+  The newest release (v1.20260501.0) changed the handshake, and HTTP Custom kept failing with
+  "SlowDNS: Failed to start (code: -1)" even though the server answered.
+  Use `DNSTT_VERSION=latest slowdns --step dnstt` to build the newest release instead.
+- `slowdns --check` and "Rebuild dnstt?" now notice a dnstt built from a different release.
+  Existing servers: run `slowdns --step dnstt`, then `systemctl restart dnstt`.
+
 ## 9.3.3 — 2026-12-14
 
 ### Added

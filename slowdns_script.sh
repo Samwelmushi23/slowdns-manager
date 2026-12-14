@@ -23,7 +23,7 @@ if locale -a 2>/dev/null | grep -qiE '^c\.utf-?8$'; then
     export LC_ALL=C.UTF-8
 fi
 
-VERSION="9.3.3"
+VERSION="9.3.4"
 
 #============================================
 # PATHS & DEFAULTS
@@ -52,6 +52,9 @@ IPT_RESTORE_UNIT="/etc/systemd/system/slowdns-iptables.service"
 GO_VERSION_WANTED="1.23.4"
 DNSTT_GIT="https://www.bamsoftware.com/git/dnstt.git"
 DNSTT_MODULE="www.bamsoftware.com/git/dnstt.git"
+# dnstt release to build. v1.20220208.0 is the release SlowDNS apps (HTTP Custom,
+# etc.) are made for; newer ones changed the handshake. Override: DNSTT_VERSION=latest
+DNSTT_VERSION="${DNSTT_VERSION:-v1.20220208.0}"
 XRAY_INSTALLER="https://github.com/XTLS/Xray-install/raw/main/install-release.sh"
 
 STATUS_SAMPLE_SECS="${SLOWDNS_SAMPLE_SECS:-10}"
@@ -489,18 +492,20 @@ install_golang() {
 fetch_dnstt_source() { # dest
     local dest="$1"
     rm -rf "$dest"
-    if git clone -q --depth 1 "$DNSTT_GIT" "$dest" 2>/dev/null; then
-        echo "dnstt source: bamsoftware.com"
+    local branch=()
+    [[ "$DNSTT_VERSION" != "latest" ]] && branch=(--branch "$DNSTT_VERSION")
+    if git clone -q --depth 1 "${branch[@]}" "$DNSTT_GIT" "$dest" 2>/dev/null; then
+        echo "dnstt source: bamsoftware.com ($DNSTT_VERSION)"
         return 0
     fi
     local tmp dir
     tmp=$(mktemp -d)
     dir=$(cd "$tmp" && GOPROXY="https://proxy.golang.org,direct" \
-          go mod download -json "${DNSTT_MODULE}@latest" 2>/dev/null | jq -r '.Dir // empty')
+          go mod download -json "${DNSTT_MODULE}@${DNSTT_VERSION}" 2>/dev/null | jq -r '.Dir // empty')
     rm -rf "$tmp"
     if [[ -n "$dir" && -d "$dir/dnstt-server" ]]; then
         cp -r "$dir" "$dest" && chmod -R u+w "$dest"
-        echo "dnstt source: proxy.golang.org"
+        echo "dnstt source: proxy.golang.org ($DNSTT_VERSION)"
         return 0
     fi
     return 1
@@ -578,7 +583,7 @@ build_dnstt() {
     go_build "$src/dnstt-client" "$DNSTT_CLIENT" || true
     chmod +x "$DNSTT_SERVER" "$DNSTT_CLIENT" 2>/dev/null || true
     rm -rf "$src"
-    [[ -x "$DNSTT_SERVER" ]] && touch "$COMPAT_FLAG"
+    [[ -x "$DNSTT_SERVER" ]] && echo "$DNSTT_VERSION" > "$COMPAT_FLAG"
     [[ -x "$DNSTT_SERVER" ]]
 }
 
@@ -960,7 +965,7 @@ setup_all() {
 
     # dnstt already built (e.g. with: slowdns --step dnstt) — rebuilding takes minutes
     local rebuild="yes"
-    if [[ -x "$DNSTT_SERVER" && -f "$KCP_PATCH_FLAG" && -f "$COMPAT_FLAG" ]]; then
+    if [[ -x "$DNSTT_SERVER" && -f "$KCP_PATCH_FLAG" && "$(cat "$COMPAT_FLAG" 2>/dev/null)" == "$DNSTT_VERSION" ]]; then
         echo ""
         ui_info "dnstt is already built with the KCP patch."
         ui_confirm "Rebuild dnstt anyway?" N || rebuild="no"
@@ -1644,7 +1649,7 @@ step_done() {
                 command -v "$c" >/dev/null 2>&1 || return 1
             done ;;
         go)     [[ -x /usr/local/go/bin/go ]] || command -v go >/dev/null 2>&1 ;;
-        dnstt)  [[ -x "$DNSTT_SERVER" && -f "$COMPAT_FLAG" ]] ;;
+        dnstt)  [[ -x "$DNSTT_SERVER" && "$(cat "$COMPAT_FLAG" 2>/dev/null)" == "$DNSTT_VERSION" ]] ;;
         xray)   [[ -x "$XRAY_BIN" ]] ;;
         tuning) [[ -f "$SYSCTL_FILE" ]] ;;
         ssh)    [[ -f "$SSHD_DROPIN" ]] ;;

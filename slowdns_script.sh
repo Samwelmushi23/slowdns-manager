@@ -23,7 +23,7 @@ if locale -a 2>/dev/null | grep -qiE '^c\.utf-?8$'; then
     export LC_ALL=C.UTF-8
 fi
 
-VERSION="9.3.2"
+VERSION="9.3.3"
 
 #============================================
 # PATHS & DEFAULTS
@@ -1558,6 +1558,65 @@ uninstall_all() {
 }
 
 #============================================
+# SELF-TEST  (slowdns --selftest [RESOLVER])
+# Runs a real dnstt client on this server, through a public DNS resolver,
+# the same path a phone uses: resolver -> NS record -> dnstt -> Xray/SSH.
+#============================================
+
+self_test() {
+    local resolver="${1:-8.8.8.8}" port=17853 log="/tmp/slowdns-selftest.log"
+    local pid line target ok=1
+    ui_title "Tunnel self-test"
+    [[ -n "$TUNNEL_DOMAIN" ]] || { ui_err "Not configured yet — open the menu and choose 1"; return 1; }
+    [[ -x "$DNSTT_CLIENT" ]] || { ui_err "dnstt-client missing — run: slowdns --step dnstt"; return 1; }
+    [[ -s "$INSTALL_DIR/server.pub" ]] || { ui_err "No public key — open the menu and choose 1"; return 1; }
+    if [[ "$MODE" == "vless" ]]; then target="Xray (VLESS · WS $WS_PATH)"; else target="SSH"; fi
+    ui_info "Resolver : $resolver"
+    ui_info "Domain   : $TUNNEL_DOMAIN"
+    ui_info "Target   : $target"
+    echo ""
+    systemctl is-active --quiet dnstt && ui_ok "dnstt service running" || { ui_err "dnstt service is not running"; ok=0; }
+    if [[ "$MODE" == "vless" ]]; then
+        systemctl is-active --quiet xray && ui_ok "xray service running" || { ui_err "xray service is not running"; ok=0; }
+    fi
+    pkill -f "dnstt-client.*127.0.0.1:$port" 2>/dev/null
+    "$DNSTT_CLIENT" -udp "$resolver:53" -pubkey-file "$INSTALL_DIR/server.pub" \
+        "$TUNNEL_DOMAIN" "127.0.0.1:$port" > "$log" 2>&1 &
+    pid=$!
+    sleep 1
+    ui_info "Connecting through the tunnel (up to 60 s)..."
+    line=""
+    if exec 3<>"/dev/tcp/127.0.0.1/$port"; then
+        if [[ "$MODE" == "vless" ]]; then
+            printf 'GET %s HTTP/1.1\r\nHost: %s\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\n\r\n' \
+                "$WS_PATH" "$TUNNEL_DOMAIN" >&3
+        fi
+        read -r -t 60 line <&3 || true
+        exec 3<&- 3>&-
+    fi
+    kill "$pid" 2>/dev/null; wait "$pid" 2>/dev/null
+    line="${line%$'\r'}"
+    echo ""
+    if [[ "$MODE" == "vless" && "$line" == "HTTP/1.1 101"* ]]; then
+        ui_ok "Tunnel works end to end: $line"
+    elif [[ "$MODE" != "vless" && "$line" == SSH-* ]]; then
+        ui_ok "Tunnel works end to end: $line"
+    else
+        ok=0
+        if [[ -n "$line" ]]; then
+            ui_err "Tunnel reached the target but got: $line"
+            [[ "$MODE" == "vless" ]] && ui_info "Check the WS path and that the user exists (menu 2)"
+        else
+            ui_err "No answer through the tunnel"
+            ui_info "Check the NS/A records and that UDP 53 is open; try: slowdns --selftest 1.1.1.1"
+        fi
+        echo "  --- dnstt-client ---"; tail -n 5 "$log" 2>/dev/null | sed 's/^/  /'
+        echo "  --- dnstt-server ---"; tail -n 5 "$LOG_DIR/dnstt-server.log" 2>/dev/null | sed 's/^/  /'
+    fi
+    [[ $ok -eq 1 ]]
+}
+
+#============================================
 # STEP-BY-STEP INSTALL   (slowdns --step NAME, slowdns --check)
 #============================================
 # Each prerequisite can be installed on its own, in this order, before
@@ -1716,6 +1775,7 @@ SlowDNS Manager v$VERSION
   slowdns                     open the menu
   slowdns --check             show which parts are installed and what to do next
   slowdns --step NAME [...]   install one part (or several, in order)
+  slowdns --selftest [DNS]    test the whole tunnel from this server (default DNS 8.8.8.8)
   slowdns --help              this help
 
 Steps, in order:
@@ -1846,6 +1906,9 @@ main() {
         --check)
             check_install
             exit 0 ;;
+        --selftest|--test)
+            self_test "${2:-}"
+            exit $? ;;
         --step)
             shift
             [[ $# -gt 0 ]] || { usage; exit 2; }

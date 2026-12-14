@@ -1,5 +1,12 @@
 # Changelog
 
+## 9.3.3 — 2026-12-14
+
+### Added
+- `slowdns --selftest [DNS]`: tests the whole tunnel from the server itself, through a public resolver
+  (default 8.8.8.8), the same path a phone uses: resolver → NS record → dnstt → Xray or SSH.
+  Prints "Tunnel works end to end" or shows the client and server logs.
+
 ## 9.3.2 — 2026-12-14
 
 ### Fixed

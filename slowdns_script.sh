@@ -1,7 +1,7 @@
 #!/bin/bash
 
 ##############################################################################
-#  SLOWDNS MANAGER v9.2  —  DNSTT + V2RAY (VLESS) EDITION
+#  SLOWDNS MANAGER v9.3  —  DNSTT + V2RAY (VLESS) EDITION
 #  Created By THE KING 👑 💯
 #
 #  Two tunnel modes over the same SlowDNS (dnstt) tunnel:
@@ -23,7 +23,7 @@ if locale -a 2>/dev/null | grep -qiE '^c\.utf-?8$'; then
     export LC_ALL=C.UTF-8
 fi
 
-VERSION="9.2.0"
+VERSION="9.3.0"
 
 #============================================
 # PATHS & DEFAULTS
@@ -72,80 +72,144 @@ SERVER_IP=""
 #============================================
 # LOOK & FEEL
 #============================================
+# Layout rules:
+#  • every box/rule is ui_width() wide, so it fits a phone (~40 columns) and
+#    stays tidy on a wide screen
+#  • right borders are drawn only when the line fits; long values (keys, links)
+#    are printed under the card, undecorated, so they copy cleanly on a phone
+
+shopt -s extglob
+
+UTF8=0
+case "${LC_ALL:-${LC_CTYPE:-${LANG:-}}}" in *[Uu][Tt][Ff]-8*|*[Uu][Tt][Ff]8*) UTF8=1 ;; esac
+
+if (( UTF8 )); then
+    B_TL='╭' B_TR='╮' B_BL='╰' B_BR='╯' B_H='─' B_V='│' B_LT='├' B_RT='┤'
+else
+    B_TL='+' B_TR='+' B_BL='+' B_BR='+' B_H='-' B_V='|' B_LT='+' B_RT='+'
+fi
+
+LOGO=(
+"╔═╗╦  ╔═╗╦ ╦╔╦╗╔╗╔╔═╗"
+"╚═╗║  ║ ║║║║ ║║║║║╚═╗"
+"╚═╝╩═╝╚═╝╚╩╝═╩╝╝╚╝╚═╝")
+
+UI_BOXED=0
+CARD_EXTRA=()
 
 setup_colors() {
-    NC="" BOLD="" DIM="" C1="" C2="" C3="" GOLD="" GRN="" RED="" YEL="" GRY="" WHT=""
+    NC="" BOLD="" DIM="" C1="" C2="" C3="" GOLD="" GRN="" RED="" YEL="" GRY="" WHT="" FRM=""
     GRAD=()
     [[ -t 1 && -z "${NO_COLOR:-}" ]] || return 0
     NC=$'\e[0m' BOLD=$'\e[1m' DIM=$'\e[2m'
     if (( $(tput colors 2>/dev/null || echo 8) >= 256 )); then
-        C1=$'\e[38;5;45m'    # cyan
-        C2=$'\e[38;5;141m'   # violet
-        C3=$'\e[38;5;81m'    # light blue
-        GOLD=$'\e[1;38;5;220m'
+        C1=$'\e[38;5;45m'      # cyan    — section titles, info
+        C2=$'\e[38;5;141m'     # violet  — accents
+        C3=$'\e[38;5;81m'      # sky     — SSH
+        GOLD=$'\e[1;38;5;220m' # keys / numbers
         GRN=$'\e[38;5;84m'
         RED=$'\e[38;5;203m'
         YEL=$'\e[38;5;221m'
-        GRY=$'\e[38;5;245m'
+        GRY=$'\e[38;5;246m'
         WHT=$'\e[1;38;5;255m'
-        GRAD=($'\e[38;5;51m' $'\e[38;5;45m' $'\e[38;5;39m' $'\e[38;5;69m' $'\e[38;5;105m' $'\e[38;5;141m')
+        FRM=$'\e[38;5;61m'     # box frames
+        GRAD=($'\e[1;38;5;51m' $'\e[1;38;5;45m' $'\e[1;38;5;39m' $'\e[1;38;5;69m' $'\e[1;38;5;105m' $'\e[1;38;5;141m')
     else
         C1=$'\e[0;36m' C2=$'\e[0;35m' C3=$'\e[0;34m' GOLD=$'\e[1;33m' GRN=$'\e[0;32m'
-        RED=$'\e[0;31m' YEL=$'\e[0;33m' GRY=$'\e[0;37m' WHT=$'\e[1;37m'
-        GRAD=("$C1" "$C1" "$C3" "$C3" "$C2" "$C2")
+        RED=$'\e[0;31m' YEL=$'\e[0;33m' GRY=$'\e[0;37m' WHT=$'\e[1;37m' FRM=$'\e[0;34m'
+        GRAD=($'\e[1;36m' $'\e[1;36m' $'\e[1;34m' $'\e[1;34m' $'\e[1;35m' $'\e[1;35m')
     fi
 }
 
 term_cols() { local c; c=$(tput cols 2>/dev/null || echo 80); [[ "$c" =~ ^[0-9]+$ ]] || c=80; echo "$c"; }
 
-# A horizontal rule: ui_rule [width]
+# Width of every box and rule
+ui_width() {
+    local c w
+    c=$(term_cols)
+    w=$(( c - 4 ))
+    (( w > 58 )) && w=58
+    (( w < 30 )) && w=$(( c - 2 ))
+    (( w < 20 )) && w=20
+    echo "$w"
+}
+
+strip_ansi() { printf '%s' "${1//$'\e['*([0-9;])m/}"; }
+vis_len() { local s; s=$(strip_ansi "$1"); echo "${#s}"; }
+rep_char() { local s; printf -v s '%*s' "$1" ''; printf '%s' "${s// /$2}"; }
+
 ui_rule() {
-    local w=${1:-$(( $(term_cols) > 66 ? 62 : $(term_cols) - 4 ))} line
-    printf -v line '%*s' "$w" ''
-    printf '  %s%s%s\n' "$GRY" "${line// /─}" "$NC"
+    printf '  %s%s%s\n' "$FRM" "$(rep_char "${1:-$(ui_width)}" "$B_H")" "$NC"
+}
+
+# ╭─ TITLE ──────╮
+ui_box_top() {
+    local w t="${1:-}" fill
+    w=$(ui_width)
+    if [[ -n "$t" ]]; then
+        fill=$(( w - 5 - ${#t} )); (( fill < 1 )) && fill=1
+        printf '  %s%s%s %s%s%s %s%s%s\n' "$FRM" "$B_TL$B_H" "$NC" "$C1$BOLD" "$t" "$NC" "$FRM" "$(rep_char "$fill" "$B_H")$B_TR" "$NC"
+    else
+        printf '  %s%s%s%s%s\n' "$FRM" "$B_TL" "$(rep_char $(( w - 2 )) "$B_H")" "$B_TR" "$NC"
+    fi
+}
+
+# ├─ TITLE ──────┤
+ui_box_sep() {
+    local w t="$1" fill
+    w=$(ui_width)
+    fill=$(( w - 5 - ${#t} )); (( fill < 1 )) && fill=1
+    printf '  %s%s%s %s%s%s %s%s%s\n' "$FRM" "$B_LT$B_H" "$NC" "$C1$BOLD" "$t" "$NC" "$FRM" "$(rep_char "$fill" "$B_H")$B_RT" "$NC"
+}
+
+ui_box_bottom() {
+    local w; w=$(ui_width)
+    printf '  %s%s%s%s%s\n' "$FRM" "$B_BL" "$(rep_char $(( w - 2 )) "$B_H")" "$B_BR" "$NC"
+}
+
+# │ content     │   (no right border if it would not fit)
+ui_box_line() {
+    local w len pad
+    w=$(ui_width); len=$(vis_len "$1"); pad=$(( w - 4 - len ))
+    if (( pad >= 0 && UTF8 )); then
+        printf '  %s%s%s %s%*s %s%s%s\n' "$FRM" "$B_V" "$NC" "$1" "$pad" '' "$FRM" "$B_V" "$NC"
+    else
+        printf '  %s%s%s %s\n' "$FRM" "$B_V" "$NC" "$1"
+    fi
+}
+
+# Logo with a left-to-right colour gradient
+ui_logo() {
+    local line i n ch out k
+    for line in "${LOGO[@]}"; do
+        n=${#line}; out=""
+        for (( i = 0; i < n; i++ )); do
+            ch="${line:i:1}"
+            k=$(( i * ${#GRAD[@]} / (n > 0 ? n : 1) ))
+            out+="${GRAD[$k]:-}$ch"
+        done
+        LOGO_OUT+=("$out$NC")
+    done
 }
 
 ui_header() {
     clear 2>/dev/null || true
-    local logo=(
-"███████╗██╗      ██████╗ ██╗    ██╗██████╗ ███╗   ██╗███████╗"
-"██╔════╝██║     ██╔═══██╗██║    ██║██╔══██╗████╗  ██║██╔════╝"
-"███████╗██║     ██║   ██║██║ █╗ ██║██║  ██║██╔██╗ ██║███████╗"
-"╚════██║██║     ██║   ██║██║███╗██║██║  ██║██║╚██╗██║╚════██║"
-"███████║███████╗╚██████╔╝╚███╔███╔╝██████╔╝██║ ╚████║███████║"
-"╚══════╝╚══════╝ ╚═════╝  ╚══╝╚══╝ ╚═════╝ ╚═╝  ╚═══╝╚══════╝")
     echo ""
-    if [[ "${1:-}" == "big" ]] && (( $(term_cols) >= 68 )); then
-        local i
-        for i in "${!logo[@]}"; do
-            printf '  %s%s%s\n' "${GRAD[$i]:-}" "${logo[$i]}" "$NC"
-        done
-        echo ""
-        printf '  %sDNSTT + V2RAY MANAGER%s  %s·%s  %sv%s%s  %s·%s  %sby THE KING%s 👑\n' \
-            "$WHT" "$NC" "$GRY" "$NC" "$C1" "$VERSION" "$NC" "$GRY" "$NC" "$GOLD" "$NC"
+    if [[ "${1:-}" == "big" ]] && (( UTF8 )) && (( $(term_cols) >= 34 )); then
+        LOGO_OUT=(); ui_logo
+        printf '  %s\n' "${LOGO_OUT[0]}"
+        printf '  %s  %sMANAGER%s\n' "${LOGO_OUT[1]}" "$WHT" "$NC"
+        printf '  %s  %sv%s%s\n' "${LOGO_OUT[2]}" "$GRY" "$VERSION" "$NC"
+        printf '  %sDNSTT · V2RAY · SSH%s   %sby THE KING%s 👑\n' "$C1" "$NC" "$GOLD" "$NC"
     else
-        printf '  %s◆ SLOWDNS MANAGER%s %sv%s%s\n' "$C1$BOLD" "$NC" "$GRY" "$VERSION" "$NC"
-        printf '  %sDNSTT + V2RAY%s · %sby THE KING%s 👑\n' "$WHT" "$NC" "$GOLD" "$NC"
+        printf '  %s◆%s %sSLOWDNS MANAGER%s  %sv%s%s\n' "$C1" "$NC" "$WHT" "$NC" "$GRY" "$VERSION" "$NC"
     fi
     ui_rule
 }
 
-# Status lines under the header
-ui_statusbar() {
-    if ! is_installed; then
-        printf '  %s●%s %sNot installed%s  %s— choose 1 to install%s\n' "$YEL" "$NC" "$WHT" "$NC" "$GRY" "$NC"
-        ui_rule
-        return
-    fi
-    local d x
-    d=$(svc_badge dnstt)
-    if [[ "$MODE" == "vless" ]]; then x=$(svc_badge xray); else x="${GRY}○ off${NC}"; fi
-    printf '  %sdnstt%s %s   %sxray%s %s   %smode%s %s%s%s\n' \
-        "$GRY" "$NC" "$d" "$GRY" "$NC" "$x" "$GRY" "$NC" "$C1" "$(mode_label)" "$NC"
-    printf '  %sip%s %s%s%s   %smtu%s %s   %skcp%s %s   %susers%s %s\n' \
-        "$GRY" "$NC" "$WHT" "${SERVER_IP:-?}" "$NC" "$GRY" "$NC" "$MTU" "$GRY" "$NC" "$KCP_WINDOW" \
-        "$GRY" "$NC" "$(active_user_count)"
-    ui_rule
+svc_dot() { # coloured dot for a service
+    if systemctl is-active --quiet "$1" 2>/dev/null; then printf '%s●%s' "$GRN" "$NC"
+    else printf '%s●%s' "$RED" "$NC"; fi
 }
 
 svc_badge() {
@@ -153,45 +217,78 @@ svc_badge() {
     else printf '%s● stopped%s' "$RED" "$NC"; fi
 }
 
+# Status box under the header
+ui_statusbar() {
+    echo ""
+    ui_box_top "STATUS"
+    if is_installed; then
+        local x
+        if [[ "$MODE" == "vless" ]]; then x="$(svc_dot xray) ${WHT}xray${NC}"; else x="${GRY}○ xray off${NC}"; fi
+        ui_box_line "$(svc_dot dnstt) ${WHT}dnstt${NC}   $x   ${GRY}mode${NC} ${C1}$(mode_label)${NC}"
+        ui_box_line "${GRY}IP${NC}   ${WHT}${SERVER_IP:-?}${NC}"
+        ui_box_line "${GRY}MTU${NC} $MTU  ${GRY}·  KCP${NC} $KCP_WINDOW  ${GRY}·${NC}  $(active_user_count) ${GRY}users${NC}"
+    elif [[ -z "$(next_missing_step)" ]]; then
+        ui_box_line "${C1}●${NC} ${WHT}Parts installed${NC}"
+        ui_box_line "${GRY}Choose${NC} ${GOLD}1${NC} ${GRY}to configure and start${NC}"
+    elif step_done packages || step_done go || step_done dnstt; then
+        ui_box_line "${YEL}●${NC} ${WHT}Partly installed${NC}"
+        ui_box_line "${GRY}Next:${NC} slowdns --step $(next_missing_step)"
+    else
+        ui_box_line "${YEL}●${NC} ${WHT}Not installed${NC}"
+        ui_box_line "${GRY}Choose${NC} ${GOLD}1${NC} ${GRY}to install everything${NC}"
+    fi
+    ui_box_bottom
+}
+
 ui_title() { # page title
     echo ""
-    printf '  %s◆%s %s%s%s\n' "$C2" "$NC" "$WHT" "$1" "$NC"
+    printf '  %s▌%s %s%s%s\n' "$C2" "$NC" "$WHT" "$1" "$NC"
     echo ""
 }
 
-ui_section() { printf '\n  %s%s%s\n' "$GRY" "$1" "$NC"; }
+ui_section() { printf '\n  %s▸%s %s%s%s\n' "$C2" "$NC" "$C1$BOLD" "$1" "$NC"; }
 
-# ui_item key label [description] [color]
+# ui_item key label [description] [color]  — boxed inside menus
 ui_item() {
-    local key="$1" label="$2" desc="${3:-}" color="${4:-$WHT}"
-    if (( $(term_cols) >= 68 )) && [[ -n "$desc" ]]; then
-        printf '   %s%2s%s %s›%s  %s%-26s%s %s%s%s\n' "$GOLD" "$key" "$NC" "$GRY" "$NC" "$color" "$label" "$NC" "$GRY" "$desc" "$NC"
-    else
-        printf '   %s%2s%s %s›%s  %s%s%s\n' "$GOLD" "$key" "$NC" "$GRY" "$NC" "$color" "$label" "$NC"
+    local key="$1" label="$2" desc="${3:-}" color="${4:-$WHT}" s w room
+    w=$(ui_width)
+    printf -v s '%s%2s%s  %s' "$GOLD" "$key" "$NC" "$color$label$NC"
+    room=$(( w - 4 - 2 - 2 - 22 - 1 ))
+    if [[ -n "$desc" ]] && (( ${#label} <= 22 && ${#desc} <= room )); then
+        printf -v s '%s%2s%s  %s%-22s%s %s%s%s' "$GOLD" "$key" "$NC" "$color" "$label" "$NC" "$GRY" "$desc" "$NC"
     fi
+    if (( UI_BOXED )); then ui_box_line "$s"; else printf '   %s\n' "$s"; fi
 }
 
 ui_kv() { printf '   %s%-16s%s %s\n' "$GRY" "$1" "$NC" "$2"; }
 
-# Card rows: left accent bar, never misaligned (no right border)
-ui_card_top()    { printf '\n  %s┏━%s %s%s%s\n' "$C2" "$NC" "$WHT" "$1" "$NC"; }
-ui_card_row() { # long values move to their own line so nothing wraps badly
-    local plain
-    plain=$(printf '%s' "$2" | sed 's/\x1b\[[0-9;]*m//g')
-    if (( ${#plain} + 22 > $(term_cols) )); then
-        printf '  %s┃%s  %s%s%s\n' "$C2" "$NC" "$GRY" "$1" "$NC"
-        printf '  %s┃%s    %s\n' "$C2" "$NC" "$2"
+# Cards: short values inside the box, long ones (keys, links) printed under it
+CARD_LW=13
+ui_card_top() { CARD_EXTRA=(); ui_box_top "$1"; }
+ui_card_row() {
+    local s w
+    w=$(ui_width)
+    printf -v s '%s%-*s%s %s' "$GRY" "$CARD_LW" "$1" "$NC" "$2"
+    if (( $(vis_len "$s") > w - 4 )); then
+        ui_box_line "$(printf '%s%-*s%s %s↓ below%s' "$GRY" "$CARD_LW" "$1" "$NC" "$DIM" "$NC")"
+        CARD_EXTRA+=("$1" "$2")
     else
-        printf '  %s┃%s  %s%-15s%s %s\n' "$C2" "$NC" "$GRY" "$1" "$NC" "$2"
+        ui_box_line "$s"
     fi
 }
-ui_card_text()   { printf '  %s┃%s  %s\n' "$C2" "$NC" "$1"; }
+ui_card_text() { ui_box_line "$1"; }
 ui_card_bottom() {
-    local w line
-    w=$(( $(term_cols) - 6 )); (( w > 48 )) && w=48
-    printf -v line '%*s' "$w" ''
-    printf '  %s┗%s%s\n' "$C2" "${line// /━}" "$NC"
+    ui_box_bottom
+    local i
+    for (( i = 0; i < ${#CARD_EXTRA[@]}; i += 2 )); do
+        ui_copy "${CARD_EXTRA[i]}" "${CARD_EXTRA[i+1]}"
+    done
+    CARD_EXTRA=()
 }
+ui_card_head() { ui_box_line "${C2}${BOLD}$1${NC}"; }   # small heading inside a card
+
+# A value meant to be copied: label, then the value alone on its own line
+ui_copy() { printf '   %s%s%s\n   %s%s%s\n' "$GRY" "$1" "$NC" "$WHT" "$2" "$NC"; }
 
 ui_ok()   { printf '  %s✔%s %s\n' "$GRN" "$NC" "$1"; logf "OK $1"; }
 ui_err()  { printf '  %s✖%s %s\n' "$RED" "$NC" "$1"; logf "ERROR $1"; }
@@ -206,9 +303,9 @@ logf() {
 ui_ask() { # ui_ask "Question" [default] -> REPLY
     local q="$1" def="${2:-}"
     if [[ -n "$def" ]]; then
-        printf '  %s❯%s %s %s[%s]%s: ' "$C1" "$NC" "$q" "$GRY" "$def" "$NC"
+        printf '  %s❯%s %s%s%s %s[%s]%s ' "$C1" "$NC" "$WHT" "$q" "$NC" "$GRY" "$def" "$NC"
     else
-        printf '  %s❯%s %s: ' "$C1" "$NC" "$q"
+        printf '  %s❯%s %s%s%s ' "$C1" "$NC" "$WHT" "$q" "$NC"
     fi
     IFS= read -r REPLY || REPLY=""
     [[ -z "$REPLY" ]] && REPLY="$def"
@@ -218,7 +315,7 @@ ui_ask() { # ui_ask "Question" [default] -> REPLY
 ui_confirm() { # ui_confirm "Question" [Y|N]
     local def="${2:-Y}" hint
     [[ "$def" == "Y" ]] && hint="Y/n" || hint="y/N"
-    printf '  %s❯%s %s %s[%s]%s: ' "$C1" "$NC" "$1" "$GRY" "$hint" "$NC"
+    printf '  %s❯%s %s%s%s %s[%s]%s ' "$C1" "$NC" "$WHT" "$1" "$NC" "$GRY" "$hint" "$NC"
     local a
     IFS= read -r a || a=""
     a=${a:-$def}
@@ -227,14 +324,15 @@ ui_confirm() { # ui_confirm "Question" [Y|N]
 
 ui_pause() {
     echo ""
-    printf '  %sPress Enter to continue…%s' "$GRY" "$NC"
+    printf '  %s⏎  Press Enter to continue%s' "$GRY" "$NC"
     read -r _ || true
 }
 
 # Run a long step with a spinner; full output goes to the install log.
 run_step() { # run_step "Label" command args...
     local label="$1"; shift
-    local start=$SECONDS rc=0
+    local start=$SECONDS rc=0 lw
+    lw=$(( $(ui_width) - 10 )); (( lw > 36 )) && lw=36
     mkdir -p "$LOG_DIR"
     printf '\n=== [%s] %s\n' "$(date '+%F %T')" "$label" >> "$STEP_LOG"
     if [[ -t 1 ]]; then
@@ -254,10 +352,10 @@ run_step() { # run_step "Label" command args...
     fi
     local t=$(( SECONDS - start ))
     if (( rc == 0 )); then
-        printf '  %s✔%s %-38s %s%ss%s\n' "$GRN" "$NC" "$label" "$GRY" "$t" "$NC"
+        printf '  %s✔%s %-*s %s%ss%s\n' "$GRN" "$NC" "$lw" "$label" "$GRY" "$t" "$NC"
         logf "STEP OK $label"
     else
-        printf '  %s✖%s %-38s %sfailed%s\n' "$RED" "$NC" "$label" "$RED" "$NC"
+        printf '  %s✖%s %-*s %sfailed%s\n' "$RED" "$NC" "$lw" "$label" "$RED" "$NC"
         logf "STEP FAILED $label"
         printf '  %sLast lines of %s:%s\n' "$GRY" "$STEP_LOG" "$NC"
         tail -n 8 "$STEP_LOG" | sed 's/^/      /'
@@ -805,9 +903,12 @@ setup_all() {
     load_settings
 
     # ---- 1. Questions first, then everything runs by itself ----
-    ui_section "DNS RECORDS  (add these at your domain provider)"
-    printf '   %sA %s   ns.yourdomain.com  →  this server IP\n' "$GOLD" "$NC"
-    printf '   %sNS%s   t.yourdomain.com   →  ns.yourdomain.com\n\n' "$GOLD" "$NC"
+    ui_box_top "DNS RECORDS"
+    ui_box_line "${GRY}Add these at your domain provider:${NC}"
+    ui_box_line "${GOLD}A ${NC}  ns.yourdomain.com → server IP"
+    ui_box_line "${GOLD}NS${NC}  t.yourdomain.com → ns.yourdomain.com"
+    ui_box_bottom
+    echo ""
 
     ui_ask "Nameserver domain (A record)" "${NS_DOMAIN:-}"
     NS_DOMAIN=$(echo "$REPLY" | tr 'A-Z' 'a-z' | sed 's/\.\.*/./g; s/\.$//; s/ //g')
@@ -820,9 +921,13 @@ setup_all() {
         ui_pause; return 1
     fi
 
-    ui_section "TUNNEL MODE"
-    ui_item 1 "V2Ray (VLESS + WebSocket)" "recommended · faster" "$GRN"
-    ui_item 2 "SSH" "classic SlowDNS SSH"
+    echo ""
+    UI_BOXED=1
+    ui_box_top "TUNNEL MODE"
+    ui_item 1 "V2Ray (VLESS + WS)" "recommended" "$GRN"
+    ui_item 2 "SSH" "classic SlowDNS"
+    ui_box_bottom
+    UI_BOXED=0
     echo ""
     ui_ask "Choose mode" "1"
     if [[ "$REPLY" == "2" ]]; then MODE="ssh"; else MODE="vless"; fi
@@ -887,15 +992,25 @@ setup_all() {
     [[ -f "$KCP_PATCH_FLAG" ]] || ui_warn "Stock dnstt build — KCP window setting is not active"
 
     echo ""
-    printf '  %s━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━%s\n' "$GRN" "$NC"
+    printf '  %s%s%s\n' "$GRN" "$(rep_char "$(ui_width)" '━')" "$NC"
     printf '  %s✔  INSTALLATION COMPLETE%s\n' "$GRN$BOLD" "$NC"
-    printf '  %s━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━%s\n' "$GRN" "$NC"
+    printf '  %s%s%s\n' "$GRN" "$(rep_char "$(ui_width)" '━')" "$NC"
+    echo ""
+    CARD_LW=10
     ui_card_top "SERVER"
     ui_card_row "Server IP" "$SERVER_IP"
-    ui_card_row "A record" "${NS_DOMAIN:-ns.yourdomain.com} → $SERVER_IP"
-    ui_card_row "NS record" "$TUNNEL_DOMAIN → ${NS_DOMAIN:-ns.yourdomain.com}"
-    ui_card_row "Public key" "$(cat "$INSTALL_DIR/server.pub")"
+    ui_card_row "Tunnel" "$TUNNEL_DOMAIN"
+    ui_card_row "Mode" "$(mode_label)"
     ui_card_bottom
+    echo ""
+    CARD_LW=3
+    ui_card_top "DNS RECORDS"
+    ui_card_row "A" "${NS_DOMAIN:-ns.yourdomain.com} → $SERVER_IP"
+    ui_card_row "NS" "$TUNNEL_DOMAIN → ${NS_DOMAIN:-ns.yourdomain.com}"
+    ui_card_bottom
+    CARD_LW=13
+    echo ""
+    ui_copy "Public key" "$(cat "$INSTALL_DIR/server.pub")"
     echo ""
     if ui_confirm "Create the first user now?" Y; then
         if [[ "$MODE" == "vless" ]]; then add_vless_user; else add_ssh_user; fi
@@ -909,13 +1024,17 @@ setup_all() {
 #============================================
 
 ask_days() {
-    ui_section "VALIDITY"
+    echo ""
+    UI_BOXED=1
+    ui_box_top "VALIDITY"
     ui_item 1 "1 day"
     ui_item 2 "7 days"
-    ui_item 3 "30 days" "default"
+    ui_item 3 "30 days" "default" "$GRN"
     ui_item 4 "90 days"
     ui_item 5 "365 days"
     ui_item 6 "Custom"
+    ui_box_bottom
+    UI_BOXED=0
     echo ""
     ui_ask "Choose" "3"
     case $REPLY in
@@ -948,6 +1067,7 @@ add_ssh_user() {
     echo ""
     ui_ok "SSH user ${WHT}$username${NC} created (valid $DAYS day$( (( DAYS == 1 )) || echo s))"
     [[ "$MODE" != "ssh" ]] && ui_warn "Tunnel is in V2Ray mode — switch to SSH mode for this user to work."
+    echo ""
     print_user_config "$username"
     ui_pause
 }
@@ -971,6 +1091,7 @@ add_vless_user() {
         ui_err "User saved, but Xray did not accept the config — check Logs"
     fi
     [[ "$MODE" != "vless" ]] && ui_warn "Tunnel is in SSH mode — switch to V2Ray mode for this user to work."
+    echo ""
     print_user_config "$name"
     ui_pause
 }
@@ -979,25 +1100,29 @@ list_users() {
     ui_header
     ui_title "USERS"
     if [[ ! -s "$USER_DB" ]]; then ui_info "No users yet"; ui_pause; return; fi
-    local now total=0 active=0
+    local now total=0 active=0 w nw
     now=$(date +%s)
-    printf '   %s%-6s  %-18s  %-10s  %5s  %s%s\n' "$GRY" "TYPE" "NAME" "EXPIRES" "DAYS" "STATUS" "$NC"
-    ui_rule 58
+    w=$(ui_width)
+    nw=$(( w - 28 )); (( nw > 20 )) && nw=20; (( nw < 8 )) && nw=8
+    printf '   %s  %-*s %-5s %-10s %4s%s\n' "$GRY" "$nw" "NAME" "TYPE" "EXPIRES" "DAYS" "$NC"
+    ui_rule
     while IFS='|' read -r type name _ exp _; do
         [[ -z "$name" ]] && continue
         total=$((total + 1))
-        local e left st tcol
+        local e left dot tcol shown
         e=$(date -d "$exp" +%s 2>/dev/null || echo 0)
         left=$(( (e - now + 86399) / 86400 ))
-        if (( e <= now )); then st="${RED}● expired${NC}"; left=0
-        elif (( left <= 3 )); then st="${YEL}● ending${NC}"; active=$((active + 1))
-        else st="${GRN}● active${NC}"; active=$((active + 1)); fi
+        if (( e <= now )); then dot="${RED}●${NC}"; left=0
+        elif (( left <= 3 )); then dot="${YEL}●${NC}"; active=$((active + 1))
+        else dot="${GRN}●${NC}"; active=$((active + 1)); fi
         [[ "$type" == "vless" ]] && tcol="$C2" || tcol="$C3"
-        printf '   %s%-6s%s  %s%-18s%s  %-10s  %5s  %s\n' "$tcol" "$type" "$NC" "$WHT" "$name" "$NC" "$exp" "$left" "$st"
+        shown="$name"; (( ${#shown} > nw )) && shown="${shown:0:$(( nw - 1 ))}…"
+        printf '   %s %s%-*s%s %s%-5s%s %-10s %4s\n' "$dot" "$WHT" "$nw" "$shown" "$NC" "$tcol" "$type" "$NC" "$exp" "$left"
     done < "$USER_DB"
-    ui_rule 58
-    printf '   %sTotal%s %s   %sActive%s %s%s%s   %sExpired%s %s%s%s\n' \
-        "$GRY" "$NC" "$total" "$GRY" "$NC" "$GRN" "$active" "$NC" "$GRY" "$NC" "$RED" "$((total - active))" "$NC"
+    ui_rule
+    printf '   %sTotal%s %s   %s●%s %s active   %s●%s %s expired\n' \
+        "$GRY" "$NC" "$total" "$GRN" "$NC" "$active" "$RED" "$NC" "$((total - active))"
+    printf '   %s(%s●%s%s ends within 3 days)%s\n' "$GRY" "$YEL" "$NC" "$GRY" "$NC"
     ui_pause
 }
 
@@ -1044,6 +1169,7 @@ show_user() {
     ui_title "USER CONFIG"
     ui_ask "Name"
     user_exists_db "$REPLY" || { ui_err "User not found"; ui_pause; return; }
+    echo ""
     print_user_config "$REPLY"
     ui_pause
 }
@@ -1051,35 +1177,42 @@ show_user() {
 urlencode() { jq -rn --arg s "$1" '$s|@uri'; }
 
 print_user_config() {
-    local name="$1" type secret exp pub
+    local name="$1" type secret exp pub left
     IFS='|' read -r type _ secret exp _ < <(awk -F'|' -v n="$name" '$2==n {print; exit}' "$USER_DB")
     pub=$(cat "$INSTALL_DIR/server.pub" 2>/dev/null)
     [[ -n "$SERVER_IP" ]] || SERVER_IP=$(detect_public_ip)
+    left=$(( ( $(date -d "$exp" +%s 2>/dev/null || echo 0) - $(date +%s) + 86399 ) / 86400 ))
+    (( left < 0 )) && left=0
 
-    ui_card_top "HTTP CUSTOM SETTINGS · $name"
-    ui_card_text "${C1}SlowDNS${NC}"
-    ui_card_row "DNS" "udp://$CLIENT_DNS:53"
+    CARD_LW=9
+    ui_card_top "HTTP CUSTOM · $name"
+    ui_card_head "SLOWDNS"
     ui_card_row "NS" "$TUNNEL_DOMAIN"
-    ui_card_row "Public key" "$pub"
-    ui_card_row "KCP window" "$KCP_WINDOW"
-    ui_card_text ""
+    ui_card_row "KCP" "$KCP_WINDOW"
     if [[ "$type" == "vless" ]]; then
-        ui_card_text "${C2}V2Ray (VLESS)${NC}"
-        ui_card_row "UUID" "$secret"
-        ui_card_row "Transport" "WebSocket   (TLS off)"
+        ui_card_head "V2RAY · VLESS"
+        ui_card_row "Network" "WebSocket · TLS off"
         ui_card_row "Path" "$WS_PATH"
-        ui_card_row "Address:port" "127.0.0.1:443   (any — traffic goes via SlowDNS)"
+        ui_card_row "Address" "any · 127.0.0.1:443"
     else
-        ui_card_text "${C3}SSH${NC}"
-        ui_card_row "SSH account" "$SERVER_IP:$SSH_PORT@$name:$secret"
+        ui_card_head "SSH"
+        ui_card_row "User" "$name"
+        ui_card_row "Port" "$SSH_PORT"
     fi
-    ui_card_row "Expires" "$exp"
+    ui_card_row "Expires" "$exp ${GRY}($left days)${NC}"
     ui_card_bottom
+    CARD_LW=13
+
+    echo ""
+    printf '  %s▸%s %sCOPY INTO HTTP CUSTOM%s\n' "$C2" "$NC" "$C1$BOLD" "$NC"
+    ui_copy "DNS (SlowDNS)" "udp://$CLIENT_DNS:53"
+    ui_copy "Public key" "$pub"
     if [[ "$type" == "vless" ]]; then
-        echo ""
-        printf '  %sVLESS link — copy into HTTP Custom (V2Ray → import from clipboard):%s\n' "$GRY" "$NC"
-        printf '  %svless://%s@127.0.0.1:443?encryption=none&security=none&type=ws&host=%s&path=%s#%s%s\n' \
-            "$YEL" "$secret" "$TUNNEL_DOMAIN" "$(urlencode "$WS_PATH")" "$(urlencode "$name")" "$NC"
+        ui_copy "UUID" "$secret"
+        ui_copy "VLESS link ${GRY}(V2Ray › Import)${NC}" \
+            "vless://$secret@127.0.0.1:443?encryption=none&security=none&type=ws&host=$TUNNEL_DOMAIN&path=$(urlencode "$WS_PATH")#$(urlencode "$name")"
+    else
+        ui_copy "SSH account" "$SERVER_IP:$SSH_PORT@$name:$secret"
     fi
 }
 
@@ -1104,8 +1237,12 @@ switch_mode() {
     ui_header
     ui_title "TUNNEL MODE   ${GRY}now: ${NC}$(mode_label)"
     is_installed || { ui_err "Install first"; ui_pause; return; }
-    ui_item 1 "V2Ray (VLESS + WebSocket)" "recommended" "$GRN"
+    UI_BOXED=1
+    ui_box_top "CHOOSE MODE"
+    ui_item 1 "V2Ray (VLESS + WS)" "recommended" "$GRN"
     ui_item 2 "SSH"
+    ui_box_bottom
+    UI_BOXED=0
     echo ""
     ui_ask "Choose mode (Enter = cancel)"
     case $REPLY in
@@ -1129,6 +1266,8 @@ change_mtu() {
     ui_info "Biggest DNS answer the server sends. Your carrier passes ~512 — keep 512"
     ui_info "unless a test proves a bigger value works on your SIM."
     echo ""
+    UI_BOXED=1
+    ui_box_top "MTU"
     ui_item 1 "256"
     ui_item 2 "384"
     ui_item 3 "512" "recommended" "$GRN"
@@ -1136,6 +1275,8 @@ change_mtu() {
     ui_item 5 "1024"
     ui_item 6 "1232"
     ui_item 7 "Custom"
+    ui_box_bottom
+    UI_BOXED=0
     echo ""
     ui_ask "Choose (Enter = cancel)"
     case $REPLY in
@@ -1162,12 +1303,16 @@ change_kcp_window() {
     ui_info "Packets 'in flight' before waiting for replies. Bigger = faster on slow"
     ui_info "DNS paths, until the carrier starts dropping. Test each with Live speed."
     echo ""
+    UI_BOXED=1
+    ui_box_top "KCP WINDOW"
     ui_item 1 "128"
     ui_item 2 "256"
     ui_item 3 "512" "recommended start" "$GRN"
     ui_item 4 "1024"
     ui_item 5 "2048"
     ui_item 6 "Custom"
+    ui_box_bottom
+    UI_BOXED=0
     echo ""
     ui_ask "Choose (Enter = cancel)"
     case $REPLY in
@@ -1211,23 +1356,28 @@ show_server_info() {
     is_installed || { ui_err "Not installed yet"; ui_pause; return; }
     SERVER_IP=$(detect_public_ip)
     save_settings
+    CARD_LW=10
     ui_card_top "SERVER"
     ui_card_row "Server IP" "$SERVER_IP"
     ui_card_row "Mode" "$(mode_label)"
-    ui_card_row "NS domain" "${NS_DOMAIN:-—}"
-    ui_card_row "Tunnel domain" "$TUNNEL_DOMAIN"
-    ui_card_row "Public key" "$(cat "$INSTALL_DIR/server.pub")"
-    ui_card_row "Listening" "UDP $LISTEN_PORT$([[ $LISTEN_PORT == 53 ]] && echo '  (no conntrack)')"
+    ui_card_row "NS host" "${NS_DOMAIN:-—}"
+    ui_card_row "Tunnel" "$TUNNEL_DOMAIN"
+    ui_card_row "Listening" "UDP $LISTEN_PORT$([[ $LISTEN_PORT == 53 ]] && echo ' · no conntrack')"
     ui_card_row "MTU / KCP" "$MTU / $KCP_WINDOW$(kcp_note)"
-    [[ "$MODE" == "vless" ]] && ui_card_row "VLESS path" "$WS_PATH  (Xray 127.0.0.1:$XRAY_PORT)"
-    ui_card_row "Client DNS" "udp://$CLIENT_DNS:53"
-    ui_card_bottom
-    ui_card_top "DNS RECORDS"
-    ui_card_row "A" "${NS_DOMAIN:-ns.yourdomain.com}  →  $SERVER_IP"
-    ui_card_row "NS" "$TUNNEL_DOMAIN  →  ${NS_DOMAIN:-ns.yourdomain.com}"
+    [[ "$MODE" == "vless" ]] && ui_card_row "VLESS path" "$WS_PATH"
+    ui_card_row "Client DNS" "$CLIENT_DNS"
     ui_card_bottom
     echo ""
-    ui_info "Per-user settings: Users → Show user config"
+    CARD_LW=3
+    ui_card_top "DNS RECORDS"
+    ui_card_row "A" "${NS_DOMAIN:-ns.yourdomain.com} → $SERVER_IP"
+    ui_card_row "NS" "$TUNNEL_DOMAIN → ${NS_DOMAIN:-ns.yourdomain.com}"
+    ui_card_bottom
+    CARD_LW=13
+    echo ""
+    ui_copy "Public key" "$(cat "$INSTALL_DIR/server.pub")"
+    echo ""
+    ui_info "User settings: menu 2 › 4"
     ui_pause
 }
 
@@ -1250,6 +1400,7 @@ view_status() {
         ui_card_row "dnstt CPU/RAM" "$(ps -o %cpu= -p "$pid" | tr -d ' ')%  ·  $(ps -o rss= -p "$pid" | awk '{printf "%.1f MB", $1/1024}')"
     fi
     ui_card_bottom
+    echo ""
     ui_card_top "TUNING"
     ui_card_row "Mode" "$(mode_label)"
     ui_card_row "MTU / KCP" "$MTU / $KCP_WINDOW$(kcp_note)"
@@ -1263,6 +1414,7 @@ view_status() {
     sleep "$STATUS_SAMPLE_SECS"
     read -r -a b < <(udp_counters)
     local rb=$(( b[2] - a[2] )) sb=$(( b[3] - a[3] ))
+    echo ""
     ui_card_top "UDP (last ${STATUS_SAMPLE_SECS}s)"
     ui_card_row "Packets in" "$(( b[0] - a[0] ))"
     if (( rb > 0 )); then ui_card_row "Receive drops" "${RED}$rb${NC}  ← server too slow / buffers too small"
@@ -1477,44 +1629,63 @@ print_next_hint() {
     fi
 }
 
+check_row() { # check_row ok|bad|warn "Title" "detail or hint"
+    local mark
+    case "$1" in
+        ok)   mark="${GRN}✔${NC}" ;;
+        bad)  mark="${RED}✖${NC}" ;;
+        *)    mark="${YEL}●${NC}" ;;
+    esac
+    local line
+    printf -v line '%s %s%-24s%s %s%s%s' "$mark" "$WHT" "$2" "$NC" "$GRY" "$3" "$NC"
+    if (( $(vis_len "$line") <= $(ui_width) - 4 )); then
+        ui_box_line "$line"
+    else
+        ui_box_line "$mark $WHT$2$NC"
+        [[ -n "$3" ]] && ui_box_line "  $GRY$3$NC"
+    fi
+}
+
 check_install() {
     export PATH="$PATH:/usr/local/go/bin"
     load_settings
     ui_header
     ui_title "INSTALL CHECK"
+    ui_box_top "PARTS"
     local s n=0 detail
     for s in "${STEP_ORDER[@]}"; do
         n=$((n + 1))
         detail=""
         case "$s" in
-            go)    step_done go && detail=$(go version 2>/dev/null | awk '{print $3}') ;;
-            dnstt) step_done dnstt && { [[ -f "$KCP_PATCH_FLAG" ]] && detail="KCP patch active" || detail="stock build"; } ;;
-            xray)  step_done xray && detail=$("$XRAY_BIN" version 2>/dev/null | awk 'NR==1{print $1" "$2}')
-                   [[ -z "$detail" && "$MODE" == "ssh" ]] && detail="optional in SSH mode" ;;
-            tuning) step_done tuning && detail="congestion $(sysctl -n net.ipv4.tcp_congestion_control 2>/dev/null)" ;;
+            go)     step_done go && detail=$(go version 2>/dev/null | awk '{print $3}') ;;
+            dnstt)  step_done dnstt && { [[ -f "$KCP_PATCH_FLAG" ]] && detail="KCP patch on" || detail="stock build"; } ;;
+            xray)   step_done xray && detail=$("$XRAY_BIN" version 2>/dev/null | awk 'NR==1{print $1" "$2}') ;;
+            tuning) step_done tuning && detail="$(sysctl -n net.ipv4.tcp_congestion_control 2>/dev/null)" ;;
         esac
         if step_done "$s"; then
-            printf '   %s✔%s %s. %-26s %s%s%s\n' "$GRN" "$NC" "$n" "$(step_title "$s")" "$GRY" "$detail" "$NC"
+            check_row ok "$n. $(step_title "$s")" "$detail"
+        elif [[ "$s" == "xray" ]]; then
+            check_row warn "$n. $(step_title "$s")" "slowdns --step xray"
         else
-            printf '   %s✖%s %s. %-26s %s%s%s\n' "$RED" "$NC" "$n" "$(step_title "$s")" "$GRY" "slowdns --step $s" "$NC"
+            check_row bad "$n. $(step_title "$s")" "slowdns --step $s"
         fi
     done
+    ui_box_sep "TUNNEL"
     local holder
     holder=$(ss -Hlunp 'sport = :53' 2>/dev/null | grep -o 'users:(("[^"]*"' | head -1 | cut -d'"' -f2)
-    n=$((n + 1))
     if [[ -z "$holder" ]]; then
-        printf '   %s●%s %s. %-26s %sfree (set up in Install)%s\n' "$YEL" "$NC" "$n" "UDP port 53" "$GRY" "$NC"
+        check_row warn "UDP port 53" "free"
     elif [[ "$holder" == "dnstt-server" ]]; then
-        printf '   %s✔%s %s. %-26s %sdnstt-server%s\n' "$GRN" "$NC" "$n" "UDP port 53" "$GRY" "$NC"
+        check_row ok "UDP port 53" "dnstt-server"
     else
-        printf '   %s!%s %s. %-26s %sused by %s (Install frees it)%s\n' "$YEL" "$NC" "$n" "UDP port 53" "$GRY" "$holder" "$NC"
+        check_row warn "UDP port 53" "used by $holder"
     fi
-    n=$((n + 1))
     if is_installed && systemctl is-active --quiet dnstt; then
-        printf '   %s✔%s %s. %-26s %s%s · %s%s\n' "$GRN" "$NC" "$n" "Tunnel configured" "$GRY" "$TUNNEL_DOMAIN" "$(mode_label)" "$NC"
+        check_row ok "Configured" "$TUNNEL_DOMAIN"
     else
-        printf '   %s✖%s %s. %-26s %smenu → 1 Install / Reinstall%s\n' "$RED" "$NC" "$n" "Tunnel configured" "$GRY" "$NC"
+        check_row bad "Configured" "menu → 1"
     fi
+    ui_box_bottom
     echo ""
     print_next_hint
 }
@@ -1551,14 +1722,18 @@ users_menu() {
     while true; do
         ui_header
         ui_statusbar
-        ui_title "USERS"
+        echo ""
+        UI_BOXED=1
+        ui_box_top "USERS"
         ui_item 1 "Add V2Ray user" "VLESS · UUID" "$C2"
-        ui_item 2 "Add SSH user" "username · password" "$C3"
+        ui_item 2 "Add SSH user" "user · password" "$C3"
         ui_item 3 "List users"
-        ui_item 4 "Show user config" "settings for HTTP Custom"
+        ui_item 4 "Show user config" "for HTTP Custom"
         ui_item 5 "Renew user"
         ui_item 6 "Delete user" "" "$RED"
         ui_item 0 "Back" "" "$GRY"
+        ui_box_bottom
+        UI_BOXED=0
         echo ""
         ui_ask "Choose"
         case $REPLY in
@@ -1572,12 +1747,16 @@ settings_menu() {
     while true; do
         ui_header
         ui_statusbar
-        ui_title "SPEED & SETTINGS"
-        ui_item 1 "KCP window" "now $KCP_WINDOW · biggest speed lever" "$GRN"
+        echo ""
+        UI_BOXED=1
+        ui_box_top "SPEED & SETTINGS"
+        ui_item 1 "KCP window" "now $KCP_WINDOW" "$GRN"
         ui_item 2 "MTU" "now $MTU"
         ui_item 3 "Client DNS resolver" "now $CLIENT_DNS"
         ui_item 4 "Re-apply network tuning"
         ui_item 0 "Back" "" "$GRY"
+        ui_box_bottom
+        UI_BOXED=0
         echo ""
         ui_ask "Choose"
         case $REPLY in
@@ -1593,20 +1772,24 @@ main_menu() {
         load_settings
         ui_header big
         ui_statusbar
-        ui_section "SETUP"
-        ui_item 1 "Install / Reinstall" "build & configure everything" "$GRN"
-        ui_item 2 "Users" "add · list · renew · delete"
+        echo ""
+        UI_BOXED=1
+        ui_box_top "SETUP"
+        ui_item 1 "Install / Reinstall" "build & configure" "$GRN"
+        ui_item 2 "Users" "add · list · renew"
         ui_item 3 "Tunnel mode" "V2Ray ⇄ SSH"
-        ui_item 4 "Speed & settings" "KCP window · MTU · DNS"
-        ui_section "MONITOR"
-        ui_item 5 "Server info" "domains · key · DNS records"
+        ui_item 4 "Speed & settings" "KCP · MTU · DNS"
+        ui_box_sep "MONITOR"
+        ui_item 5 "Server info" "domains · key"
         ui_item 6 "Status & packet drops"
         ui_item 7 "Live speed test"
         ui_item 8 "Logs"
-        ui_section "SYSTEM"
+        ui_box_sep "SYSTEM"
         ui_item 9 "Restart services"
         ui_item 10 "Uninstall" "" "$RED"
         ui_item 0 "Exit" "" "$GRY"
+        ui_box_bottom
+        UI_BOXED=0
         echo ""
         ui_ask "Choose an option"
         case $REPLY in

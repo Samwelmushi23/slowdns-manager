@@ -1,5 +1,19 @@
 # Changelog
 
+## 9.3.0 — 2026-12-14
+
+### Changed
+- **New look**, designed for phone terminals first (fits ~40 columns) and tidy on wide screens:
+  compact gradient logo on every screen size, boxed status panel, menus grouped in boxes
+  (Setup · Monitor · System), cleaner prompts and colours
+- **User config screen** redesigned: short settings in a card, and every value you paste into
+  HTTP Custom (DNS, public key, UUID, VLESS link / SSH account) listed under it, one per line,
+  with nothing around it so it copies cleanly
+- Server info, install summary, users list and `slowdns --check` reworked to fit narrow screens
+- Status panel shows **"Parts installed — choose 1 to configure"** after a step-by-step install
+  (and "Partly installed" with the next step), instead of "Not installed"
+- Install step lines no longer wrap on phones
+
 ## 9.2.0 — 2026-12-14
 
 ### Added

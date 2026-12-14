@@ -31,9 +31,11 @@ ok()   { printf '  %s✔%s %s\n' "$GRN" "$NC" "$1"; }
 fail() { printf '  %s✖%s %s\n' "$RED" "$NC" "$1"; }
 
 echo ""
-printf '  %s◆ SLOWDNS MANAGER%s %sinstaller%s\n' "$C1" "$NC" "$GRY" "$NC"
-printf '  %sDNSTT + V2RAY%s · %sby THE KING%s 👑\n' "$WHT" "$NC" "$GOLD" "$NC"
-printf '  %s──────────────────────────────────────────%s\n\n' "$GRY" "$NC"
+printf '  %s╔═╗╦  ╔═╗╦ ╦╔╦╗╔╗╔╔═╗%s\n' "$C1" "$NC"
+printf '  %s╚═╗║  ║ ║║║║ ║║║║║╚═╗%s  %sMANAGER%s\n' "$C1" "$NC" "$WHT" "$NC"
+printf '  %s╚═╝╩═╝╚═╝╚╩╝═╩╝╝╚╝╚═╝%s  %sinstaller%s\n' "$C1" "$NC" "$GRY" "$NC"
+printf '  %sDNSTT · V2RAY · SSH%s   %sby THE KING%s 👑\n' "$C1" "$NC" "$GOLD" "$NC"
+printf '  %s────────────────────────────────────%s\n\n' "$GRY" "$NC"
 
 if [[ $EUID -ne 0 ]]; then
     fail "Run as root:  sudo bash install.sh"
@@ -69,16 +71,16 @@ install -m 755 "$tmp" "$SCRIPT_PATH"
 for cmd in slowdns menu; do
     ln -sf "$SCRIPT_PATH" "/usr/local/bin/$cmd"
 done
-ok "Installed — open it any time with: ${WHT}menu${NC} or ${WHT}slowdns${NC}"
+ok "Installed — open with ${WHT}menu${NC} or ${WHT}slowdns${NC}"
 echo ""
 
 if [[ "${1:-}" == "--no-menu" ]]; then
-    printf '  %sStep-by-step install — run these one at a time:%s\n' "$GRY" "$NC"
+    printf '  %sStep-by-step install, one at a time:%s\n' "$GRY" "$NC"
     for step in packages go dnstt xray tuning ssh; do
         printf '    %sslowdns --step %s%s\n' "$WHT" "$step" "$NC"
     done
-    printf '  %sthen%s %smenu%s %s→ 1 Install / Reinstall.  Progress any time:%s %sslowdns --check%s\n\n' \
-        "$GRY" "$NC" "$WHT" "$NC" "$GRY" "$NC" "$WHT" "$NC"
+    printf '  %sthen%s %smenu%s %s→ 1 Install / Reinstall%s\n' "$GRY" "$NC" "$WHT" "$NC" "$GRY" "$NC"
+    printf '  %sProgress any time:%s %sslowdns --check%s\n\n' "$GRY" "$NC" "$WHT" "$NC"
     exit 0
 fi
 

@@ -1,5 +1,18 @@
 # Changelog
 
+## 9.2.0 — 2026-12-14
+
+### Added
+- **Step-by-step install**: `slowdns --step NAME` installs one part at a time (`packages`, `go`, `dnstt`, `xray`, `tuning`, `ssh`); each step checks that the steps it needs are done first
+- `slowdns --check` shows which parts are installed and the next command to run
+- `slowdns --help`
+- `install.sh --no-menu` installs the script without opening the menu; other options are passed on to the script
+- New guide **docs/STEP-BY-STEP.md**: what each part is (dnstt, Go, Xray/V2Ray, VLESS, OpenSSH, tuning), the exact commands each step runs, how to check it, and what to do if it fails
+- README explains what gets installed and shows both install options
+
+### Changed
+- Install / Reinstall offers to keep an existing dnstt build instead of always compiling again
+
 ## 9.1.0 — 2026-12-14
 
 ### Added

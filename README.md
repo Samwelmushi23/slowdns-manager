@@ -3,7 +3,7 @@
 </p>
 
 <p align="center">
-  <img src="https://img.shields.io/badge/version-9.1.0-38bdf8?style=for-the-badge" alt="Version 9.1.0">
+  <img src="https://img.shields.io/badge/version-9.2.0-38bdf8?style=for-the-badge" alt="Version 9.2.0">
   <img src="https://img.shields.io/badge/Debian%20%7C%20Ubuntu-supported-a78bfa?style=for-the-badge&logo=linux&logoColor=white" alt="Debian | Ubuntu">
   <a href="https://github.com/Samwelmushi23/slowdns-manager/actions/workflows/shellcheck.yml"><img src="https://img.shields.io/github/actions/workflow/status/Samwelmushi23/slowdns-manager/shellcheck.yml?branch=main&label=ShellCheck&style=for-the-badge" alt="ShellCheck"></a>
   <img src="https://img.shields.io/badge/license-MIT-22c55e?style=for-the-badge" alt="MIT License">
@@ -16,6 +16,7 @@
 
 <p align="center">
   <a href="#-quick-install">Quick install</a> •
+  <a href="docs/STEP-BY-STEP.md">Step-by-step install</a> •
   <a href="#-features">Features</a> •
   <a href="#-screenshots">Screenshots</a> •
   <a href="docs/HTTP-CUSTOM.md">HTTP Custom setup</a> •
@@ -26,6 +27,10 @@
 ---
 
 ## ⚡ Quick install
+
+There are two ways to install. Both give the same result.
+
+### Option A — one command (easiest)
 
 On a **fresh Debian / Ubuntu VPS**, as root:
 
@@ -46,7 +51,25 @@ Then open the menu any time with **`menu`** or **`slowdns`**.
 > [!WARNING]
 > Use a **separate server** for this. The script takes over UDP port 53, changes firewall rules and SSH settings — don't run it on a server that hosts a website or other services.
 
-Full step-by-step guide: **[docs/INSTALL.md](docs/INSTALL.md)**
+Full guide: **[docs/INSTALL.md](docs/INSTALL.md)**
+
+### Option B — step by step (recommended if Option A fails, or to learn what gets installed)
+
+Install each part on its own, check it, and redo only the part that fails:
+
+```bash
+bash <(curl -fsSL https://raw.githubusercontent.com/Samwelmushi23/slowdns-manager/main/install.sh) --no-menu
+slowdns --step packages    # 1. system packages (curl, git, jq, iptables, openssh…)
+slowdns --step go          # 2. Go — needed to build dnstt
+slowdns --step dnstt       # 3. build the dnstt tunnel with the KCP patch
+slowdns --step xray        # 4. Xray for V2Ray mode (skip if you only use SSH)
+slowdns --step tuning      # 5. UDP buffers, BBR
+slowdns --step ssh         # 6. SSH server settings
+menu                       # 7. choose 1 › Install / Reinstall to set your domains and start
+```
+
+`slowdns --check` shows what is installed and the next command to run at any time.
+Every step explained, with the exact commands it runs: **[docs/STEP-BY-STEP.md](docs/STEP-BY-STEP.md)**
 
 ---
 
@@ -62,6 +85,17 @@ Full step-by-step guide: **[docs/INSTALL.md](docs/INSTALL.md)**
 | 📱 **Ready-made client settings** | Every user gets a settings card for HTTP Custom plus a `vless://` link |
 | 📊 **Real monitoring** | Live speed test, UDP packet-drop counters, service status, logs |
 | 🛡️ **Safe by design** | Keeps your tunnel keys on reinstall, validates every Xray config before applying it, clean uninstall that gives port 53 back |
+
+### What gets installed
+
+| Part | What it does |
+|---|---|
+| **dnstt** | The DNS tunnel — `dnstt-server` listens on UDP 53 and carries your traffic inside DNS packets. Built from source with **Go** |
+| **Xray** | The engine behind **V2Ray** — runs **VLESS + WebSocket** on `127.0.0.1` behind dnstt (V2Ray mode) |
+| **OpenSSH** | Normal SSH server, used by SSH mode |
+| **Network tuning** | Big UDP buffers + BBR so 512-byte DNS bursts aren't dropped |
+
+More detail: [What gets installed](docs/STEP-BY-STEP.md#what-gets-installed).
 
 ### How it works
 
@@ -110,7 +144,7 @@ Add these at your domain provider (replace with your domain and server IP):
 
 | # | Option | What it does |
 |---|---|---|
-| 1 | Install / Reinstall | Builds dnstt, installs Xray, tunes the system, starts everything |
+| 1 | Install / Reinstall | Builds dnstt, installs Xray, tunes the system, starts everything (skips parts already installed step by step) |
 | 2 | Users | Add V2Ray / SSH users, list, show config, renew, delete |
 | 3 | Tunnel mode | Switch V2Ray ⇄ SSH |
 | 4 | Speed & settings | KCP window, MTU, client DNS resolver, re-apply tuning |
@@ -156,6 +190,7 @@ The biggest lever is the **KCP window** — test 256 / 512 / 1024 with the live 
 | Guide | |
 |---|---|
 | [Installation](docs/INSTALL.md) | Server, DNS records, install, first user |
+| [Step-by-step install](docs/STEP-BY-STEP.md) | Install each part on its own, what each part is, how to check it |
 | [HTTP Custom setup](docs/HTTP-CUSTOM.md) | Phone configuration step by step |
 | [Speed tuning](docs/SPEED-TUNING.md) | KCP window, MTU, reading the drop counters |
 | [Troubleshooting](docs/TROUBLESHOOTING.md) | Fixes for common problems |

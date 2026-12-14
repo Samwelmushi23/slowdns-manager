@@ -1,7 +1,7 @@
 #!/bin/bash
 
 ##############################################################################
-#  SLOWDNS MANAGER v9.1  —  DNSTT + V2RAY (VLESS) EDITION
+#  SLOWDNS MANAGER v9.2  —  DNSTT + V2RAY (VLESS) EDITION
 #  Created By THE KING 👑 💯
 #
 #  Two tunnel modes over the same SlowDNS (dnstt) tunnel:
@@ -23,7 +23,7 @@ if locale -a 2>/dev/null | grep -qiE '^c\.utf-?8$'; then
     export LC_ALL=C.UTF-8
 fi
 
-VERSION="9.1.0"
+VERSION="9.2.0"
 
 #============================================
 # PATHS & DEFAULTS
@@ -834,6 +834,14 @@ setup_all() {
         ui_confirm "Keep existing keys?" Y && keep="yes"
     fi
 
+    # dnstt already built (e.g. with: slowdns --step dnstt) — rebuilding takes minutes
+    local rebuild="yes"
+    if [[ -x "$DNSTT_SERVER" && -f "$KCP_PATCH_FLAG" ]]; then
+        echo ""
+        ui_info "dnstt is already built with the KCP patch."
+        ui_confirm "Rebuild dnstt anyway?" N || rebuild="no"
+    fi
+
     MTU=${MTU:-512}
     KCP_WINDOW=${KCP_WINDOW:-512}
     CLIENT_DNS=${CLIENT_DNS:-169.255.187.58}
@@ -845,6 +853,7 @@ setup_all() {
     ui_card_row "Mode" "$(mode_label)"
     ui_card_row "MTU / KCP" "$MTU / $KCP_WINDOW"
     ui_card_row "Keys" "$([[ $keep == yes ]] && echo "keep existing" || echo "generate new")"
+    ui_card_row "dnstt" "$([[ $rebuild == yes ]] && echo "build" || echo "keep existing build")"
     ui_card_bottom
     echo ""
     ui_confirm "Start installation?" Y || return 0
@@ -854,7 +863,11 @@ setup_all() {
     echo ""
     run_step "System packages"            install_dependencies || { ui_pause; return 1; }
     run_step "Go toolchain"               install_golang       || { ui_pause; return 1; }
-    run_step "Build dnstt (KCP patch)"    build_dnstt          || { ui_pause; return 1; }
+    if [[ "$rebuild" == "yes" ]]; then
+        run_step "Build dnstt (KCP patch)" build_dnstt         || { ui_pause; return 1; }
+    else
+        ui_ok "dnstt already built  ${GRY}(kept)${NC}"
+    fi
     if ! run_step "Xray core (V2Ray)"     install_xray; then
         [[ "$MODE" == "vless" ]] && { MODE="ssh"; ui_warn "Xray unavailable — switched to SSH mode"; }
     fi
@@ -1374,6 +1387,163 @@ uninstall_all() {
 }
 
 #============================================
+# STEP-BY-STEP INSTALL   (slowdns --step NAME, slowdns --check)
+#============================================
+# Each prerequisite can be installed on its own, in this order, before
+# running menu option 1. Option 1 then only configures and starts things.
+
+STEP_ORDER=(packages go dnstt xray tuning ssh)
+
+step_title() {
+    case "$1" in
+        packages) echo "System packages" ;;
+        go)       echo "Go toolchain" ;;
+        dnstt)    echo "Build dnstt (KCP patch)" ;;
+        xray)     echo "Xray core (V2Ray)" ;;
+        tuning)   echo "Network tuning" ;;
+        ssh)      echo "SSH server" ;;
+    esac
+}
+
+# Is this step already done? (used by --check and to suggest the next step)
+step_done() {
+    case "$1" in
+        packages)
+            local c
+            for c in curl wget git jq dig ip iptables sshd bc crontab unzip; do
+                command -v "$c" >/dev/null 2>&1 || return 1
+            done ;;
+        go)     [[ -x /usr/local/go/bin/go ]] || command -v go >/dev/null 2>&1 ;;
+        dnstt)  [[ -x "$DNSTT_SERVER" ]] ;;
+        xray)   [[ -x "$XRAY_BIN" ]] ;;
+        tuning) [[ -f "$SYSCTL_FILE" ]] ;;
+        ssh)    [[ -f "$SSHD_DROPIN" ]] ;;
+        *)      return 1 ;;
+    esac
+}
+
+# Refuse to start a step whose earlier steps are missing, and say which one to run.
+step_needs() { # step_needs THIS_STEP REQUIRED_STEP...
+    local this="$1" need; shift
+    for need in "$@"; do
+        if ! step_done "$need"; then
+            ui_err "'$this' needs '$need' first:  ${WHT}slowdns --step $need${NC}"
+            return 1
+        fi
+    done
+}
+
+run_single_step() {
+    export PATH="$PATH:/usr/local/go/bin"
+    case "$1" in
+        packages) run_step "$(step_title packages)" install_dependencies ;;
+        go)       step_needs go packages     && run_step "$(step_title go)" install_golang ;;
+        dnstt)    step_needs dnstt packages go && run_step "$(step_title dnstt)" build_dnstt ;;
+        xray)     step_needs xray packages   && run_step "$(step_title xray)" install_xray ;;
+        tuning)   run_step "$(step_title tuning)" apply_system_tuning ;;
+        ssh)      step_needs ssh packages    && run_step "$(step_title ssh)" configure_sshd ;;
+        *)
+            ui_err "Unknown step: '$1'"
+            printf '   Steps, in order: %s%s%s\n' "$WHT" "${STEP_ORDER[*]}" "$NC"
+            return 2 ;;
+    esac
+}
+
+# First missing required step. Xray is optional (SSH mode works without it,
+# and menu option 1 installs it anyway when V2Ray mode is chosen).
+next_missing_step() {
+    local s
+    for s in "${STEP_ORDER[@]}"; do
+        [[ "$s" == "xray" ]] && continue
+        step_done "$s" || { echo "$s"; return; }
+    done
+}
+
+# Print what to do next (after --step or --check)
+print_next_hint() {
+    local next
+    next=$(next_missing_step)
+    if [[ -n "$next" ]]; then
+        ui_info "Next step:  ${WHT}slowdns --step $next${NC}"
+        return
+    fi
+    if ! step_done xray; then
+        ui_info "Xray not installed — needed for V2Ray mode:  ${WHT}slowdns --step xray${NC}  ${GRY}(skip for SSH mode)${NC}"
+    fi
+    if ! is_installed || ! systemctl is-active --quiet dnstt 2>/dev/null; then
+        ui_info "All required parts installed. Next:  ${WHT}menu${NC}  →  ${WHT}1${NC} Install / Reinstall"
+    else
+        ui_ok "Everything is installed and running."
+    fi
+}
+
+check_install() {
+    export PATH="$PATH:/usr/local/go/bin"
+    load_settings
+    ui_header
+    ui_title "INSTALL CHECK"
+    local s n=0 detail
+    for s in "${STEP_ORDER[@]}"; do
+        n=$((n + 1))
+        detail=""
+        case "$s" in
+            go)    step_done go && detail=$(go version 2>/dev/null | awk '{print $3}') ;;
+            dnstt) step_done dnstt && { [[ -f "$KCP_PATCH_FLAG" ]] && detail="KCP patch active" || detail="stock build"; } ;;
+            xray)  step_done xray && detail=$("$XRAY_BIN" version 2>/dev/null | awk 'NR==1{print $1" "$2}')
+                   [[ -z "$detail" && "$MODE" == "ssh" ]] && detail="optional in SSH mode" ;;
+            tuning) step_done tuning && detail="congestion $(sysctl -n net.ipv4.tcp_congestion_control 2>/dev/null)" ;;
+        esac
+        if step_done "$s"; then
+            printf '   %s✔%s %s. %-26s %s%s%s\n' "$GRN" "$NC" "$n" "$(step_title "$s")" "$GRY" "$detail" "$NC"
+        else
+            printf '   %s✖%s %s. %-26s %s%s%s\n' "$RED" "$NC" "$n" "$(step_title "$s")" "$GRY" "slowdns --step $s" "$NC"
+        fi
+    done
+    local holder
+    holder=$(ss -Hlunp 'sport = :53' 2>/dev/null | grep -o 'users:(("[^"]*"' | head -1 | cut -d'"' -f2)
+    n=$((n + 1))
+    if [[ -z "$holder" ]]; then
+        printf '   %s●%s %s. %-26s %sfree (set up in Install)%s\n' "$YEL" "$NC" "$n" "UDP port 53" "$GRY" "$NC"
+    elif [[ "$holder" == "dnstt-server" ]]; then
+        printf '   %s✔%s %s. %-26s %sdnstt-server%s\n' "$GRN" "$NC" "$n" "UDP port 53" "$GRY" "$NC"
+    else
+        printf '   %s!%s %s. %-26s %sused by %s (Install frees it)%s\n' "$YEL" "$NC" "$n" "UDP port 53" "$GRY" "$holder" "$NC"
+    fi
+    n=$((n + 1))
+    if is_installed && systemctl is-active --quiet dnstt; then
+        printf '   %s✔%s %s. %-26s %s%s · %s%s\n' "$GRN" "$NC" "$n" "Tunnel configured" "$GRY" "$TUNNEL_DOMAIN" "$(mode_label)" "$NC"
+    else
+        printf '   %s✖%s %s. %-26s %smenu → 1 Install / Reinstall%s\n' "$RED" "$NC" "$n" "Tunnel configured" "$GRY" "$NC"
+    fi
+    echo ""
+    print_next_hint
+}
+
+usage() {
+    cat << EOF
+SlowDNS Manager v$VERSION
+
+  slowdns                     open the menu
+  slowdns --check             show which parts are installed and what to do next
+  slowdns --step NAME [...]   install one part (or several, in order)
+  slowdns --help              this help
+
+Steps, in order:
+  packages   system packages (curl, git, jq, iptables, openssh-server, ...)
+  go         Go toolchain, needed to build dnstt
+  dnstt      download and build dnstt-server with the KCP window patch
+  xray       Xray core for V2Ray (VLESS) mode   (skip if you only use SSH mode)
+  tuning     UDP buffers, BBR + fq
+  ssh        SSH server settings for tunnel users
+
+Then open the menu and choose 1 (Install / Reinstall) to set your domains,
+create the keys, free port 53, open the firewall and start the tunnel.
+
+Full guide: https://github.com/Samwelmushi23/slowdns-manager/blob/main/docs/STEP-BY-STEP.md
+EOF
+}
+
+#============================================
 # MENUS
 #============================================
 
@@ -1467,10 +1637,32 @@ main() {
     check_os
     init_dirs
     load_settings
-    if [[ "${1:-}" == "--cron-expire" ]]; then
-        cron_expire
-        exit 0
-    fi
+    case "${1:-}" in
+        --cron-expire)
+            cron_expire
+            exit 0 ;;
+        --check)
+            check_install
+            exit 0 ;;
+        --step)
+            shift
+            [[ $# -gt 0 ]] || { usage; exit 2; }
+            local s
+            for s in "$@"; do
+                run_single_step "$s" || exit 1
+            done
+            echo ""
+            print_next_hint
+            exit 0 ;;
+        --help|-h)
+            usage
+            exit 0 ;;
+        "") ;;
+        *)
+            echo "Unknown option: $1"
+            usage
+            exit 2 ;;
+    esac
     trap 'tput cnorm 2>/dev/null; echo; exit 130' INT
     create_menu_command 2>/dev/null || true
     main_menu

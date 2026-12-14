@@ -5,6 +5,10 @@
 #
 #  bash <(curl -fsSL https://raw.githubusercontent.com/Samwelmushi23/slowdns-manager/main/install.sh)
 #
+#  Options:
+#    --no-menu        only install the script, don't open the menu
+#                     (use this for the step-by-step install: docs/STEP-BY-STEP.md)
+#    --check / --step NAME / --help   passed on to the script
 #  Optional: SLOWDNS_BRANCH=<branch> to install from another branch.
 ##############################################################################
 
@@ -67,5 +71,16 @@ for cmd in slowdns menu; do
 done
 ok "Installed — open it any time with: ${WHT}menu${NC} or ${WHT}slowdns${NC}"
 echo ""
+
+if [[ "${1:-}" == "--no-menu" ]]; then
+    printf '  %sStep-by-step install — run these one at a time:%s\n' "$GRY" "$NC"
+    for step in packages go dnstt xray tuning ssh; do
+        printf '    %sslowdns --step %s%s\n' "$WHT" "$step" "$NC"
+    done
+    printf '  %sthen%s %smenu%s %s→ 1 Install / Reinstall.  Progress any time:%s %sslowdns --check%s\n\n' \
+        "$GRY" "$NC" "$WHT" "$NC" "$GRY" "$NC" "$WHT" "$NC"
+    exit 0
+fi
+
 sleep 1
-exec bash "$SCRIPT_PATH"
+exec bash "$SCRIPT_PATH" "$@"

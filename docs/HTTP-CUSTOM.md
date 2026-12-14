@@ -24,11 +24,11 @@ On the server: **2 › Users › Add V2Ray user** (or *Show user config* for an 
 ┃  UUID            e11437be-19b9-45d2-9e31-0cb2bce4a9a0
 ┃  Transport       WebSocket   (TLS off)
 ┃  Path            /9bci5yck/vless
-┃  Address:port    127.0.0.1:443
+┃  Address:port    172.0.0.1:443
 ┃  Expires         2027-01-13
 ┗━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 
-vless://e11437be-…@127.0.0.1:443?encryption=none&security=none&type=ws&host=t.yourdomain.com&path=%2F9bci5yck%2Fvless#john
+vless://e11437be-…@172.0.0.1:443?encryption=none&security=none&type=ws&host=t.yourdomain.com&path=%2F9bci5yck%2Fvless#john
 ```
 
 ## Steps
@@ -45,7 +45,7 @@ Install or update **HTTP Custom** from the Play Store.
    | Field | Value |
    |---|---|
    | Protocol | VLESS |
-   | Address | `127.0.0.1` |
+   | Address | `172.0.0.1` |
    | Port | `443` |
    | UUID / ID | the UUID from the card |
    | Encryption | `none` |
@@ -54,16 +54,19 @@ Install or update **HTTP Custom** from the Play Store.
    | Host | your tunnel domain |
    | TLS / security | off / none |
 
-   The address and port don't matter much — traffic is carried by SlowDNS, not sent to that address.
+   Use `172.0.0.1`, **not** `127.0.0.1`. It is a dummy address: the app catches traffic to it and
+   sends it through SlowDNS. Android never routes `127.0.0.1` (the phone itself) through the VPN,
+   so with `127.0.0.1` V2Ray times out ("Connection attempt timed out after 10 seconds").
 
 ### 3. SlowDNS part
 Turn on **SlowDNS** (DNS tunnel method) and fill in:
 
 | Field | Value |
 |---|---|
+| Type | **TXT** — not "Automatic". The server runs standard dnstt, which uses TXT records. "Automatic" sends other record types first and fails with "SlowDNS: Failed to start (code: -1)" |
 | DNS | `udp://169.255.187.58:53` — your carrier's DNS |
 | NS / Nameserver | your tunnel domain, e.g. `t.yourdomain.com` |
-| Public key | the public key from the card |
+| Public key | the public key from the card. It changes if you reinstall and answer **No** to "Keep existing keys?" |
 | KCP window *(if shown)* | same as the server — default `512` |
 
 ### 4. Connect

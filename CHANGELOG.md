@@ -1,5 +1,17 @@
 # Changelog
 
+## 9.3.5 — 2026-12-15
+
+### Fixed
+- **HTTP Custom V2Ray: "Connection attempt timed out after 10 seconds"**. The VLESS link and card used
+  `127.0.0.1:443` as the server address. Android never routes `127.0.0.1` through the VPN, so the
+  app's SlowDNS never received V2Ray's traffic. The address is now `172.0.0.1:443`, a dummy address the
+  app catches and sends through the tunnel. Re-import the link (menu 2) or change the address by hand.
+
+### Docs
+- HTTP Custom guide: set SlowDNS **Type to TXT** (not Automatic), use `172.0.0.1`, and a note that
+  the public key changes when a reinstall does not keep the keys.
+
 ## 9.3.4 — 2026-12-14
 
 ### Fixed

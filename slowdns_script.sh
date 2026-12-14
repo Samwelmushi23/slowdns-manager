@@ -23,7 +23,7 @@ if locale -a 2>/dev/null | grep -qiE '^c\.utf-?8$'; then
     export LC_ALL=C.UTF-8
 fi
 
-VERSION="9.3.4"
+VERSION="9.3.5"
 
 #============================================
 # PATHS & DEFAULTS
@@ -1217,7 +1217,7 @@ print_user_config() {
         ui_card_head "V2RAY · VLESS"
         ui_card_row "Network" "WebSocket · TLS off"
         ui_card_row "Path" "$WS_PATH"
-        ui_card_row "Address" "any · 127.0.0.1:443"
+        ui_card_row "Address" "172.0.0.1:443"
     else
         ui_card_head "SSH"
         ui_card_row "User" "$name"
@@ -1234,7 +1234,7 @@ print_user_config() {
     if [[ "$type" == "vless" ]]; then
         ui_copy "UUID" "$secret"
         ui_copy "VLESS link ${GRY}(V2Ray › Import)${NC}" \
-            "vless://$secret@127.0.0.1:443?encryption=none&security=none&type=ws&host=$TUNNEL_DOMAIN&path=$(urlencode "$WS_PATH")#$(urlencode "$name")"
+            "vless://$secret@172.0.0.1:443?encryption=none&security=none&type=ws&host=$TUNNEL_DOMAIN&path=$(urlencode "$WS_PATH")#$(urlencode "$name")"
     else
         ui_copy "SSH account" "$SERVER_IP:$SSH_PORT@$name:$secret"
     fi

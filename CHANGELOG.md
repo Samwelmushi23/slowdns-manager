@@ -7,6 +7,7 @@
   without a `.json` ending, which Xray refuses ("Failed to get format"). The config itself was valid.
   V2Ray users were saved but not loaded into Xray. Run **9 › Restart services** after updating to load them.
 - When Xray rejects a config, its real error is now shown and written to the manager log
+- The installer now always downloads the newest script (GitHub's download cache could serve an old copy for a few minutes after an update)
 
 ## 9.3.0 — 2026-12-14
 

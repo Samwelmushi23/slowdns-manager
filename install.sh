@@ -17,7 +17,8 @@ set -o pipefail
 REPO="Samwelmushi23/slowdns-manager"
 BRANCH="${SLOWDNS_BRANCH:-main}"
 SCRIPT_NAME="slowdns_script.sh"
-SCRIPT_URL="https://raw.githubusercontent.com/${REPO}/${BRANCH}/${SCRIPT_NAME}"
+# The ?t=… part skips GitHub's few-minute cache, so an update always gets the newest script
+SCRIPT_URL="https://raw.githubusercontent.com/${REPO}/${BRANCH}/${SCRIPT_NAME}?t=$(date +%s)"
 SCRIPT_PATH="/usr/local/bin/${SCRIPT_NAME}"
 
 if [[ -t 1 ]]; then

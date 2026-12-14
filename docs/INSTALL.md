@@ -4,6 +4,9 @@
 
 This guide takes you from an empty VPS to a working SlowDNS + V2Ray server.
 
+> [!TIP]
+> Prefer to install one part at a time, or did the one-command install fail at a step? Use the **[step-by-step installation](STEP-BY-STEP.md)** — it installs each part on its own and explains what it is.
+
 ## 1. Get a server
 
 > [!WARNING]
@@ -68,6 +71,8 @@ The installer then runs everything by itself (about 2–5 minutes, mostly compil
 ```
 
 Full output is saved in `/var/log/dnstt/install.log`.
+
+If one of these steps fails, you don't have to start again: fix the cause, then run just that step — for example `slowdns --step go` — and choose **1 › Install / Reinstall** again. See **[step-by-step installation](STEP-BY-STEP.md)**.
 
 ## 4. Create a user
 

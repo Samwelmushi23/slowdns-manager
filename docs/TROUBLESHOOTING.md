@@ -47,6 +47,23 @@ less /var/log/dnstt/install.log
 
 Most common causes: no internet on the VPS, or the server couldn't reach `go.dev`, `github.com` or `bamsoftware.com`.
 
+Check which parts are installed and redo only the one that failed:
+
+```bash
+slowdns --check            # ✔ / ✖ for every part, and the next command to run
+slowdns --step go          # example: redo just the Go step
+```
+
+| Failed step | Usual cause | Fix |
+|---|---|---|
+| System packages | No internet / another `apt` running | `apt-get update` by hand to see the error, wait and retry |
+| Go toolchain | `go.dev` unreachable | `apt-get install -y golang-go` (any Go 1.21+), then `slowdns --check` |
+| Build dnstt | `bamsoftware.com` and `proxy.golang.org` unreachable, or out of memory | Check internet; add swap on 512 MB servers |
+| Xray core | `github.com` unreachable | Use SSH mode, or retry `slowdns --step xray` later |
+| SSH server | Your own `sshd_config` has an error | `sshd -t` shows the line; fix it and retry |
+
+Each step is explained in **[Step-by-step installation](STEP-BY-STEP.md)**.
+
 ## Slow speed
 
 See **[Speed tuning](SPEED-TUNING.md)**.

@@ -3,7 +3,7 @@
 ##############################################
 # SlowDNS Manager - Quick Installer
 # Created By THE KING 👑 💯
-# Version: 7.0.0
+# Version: 9.0.0
 ##############################################
 
 set -e
@@ -18,9 +18,9 @@ WHITE='\033[1;37m'
 NC='\033[0m'
 
 # GitHub repository details
-GITHUB_USER="Samwelmushi"
+GITHUB_USER="Samwelmushi23"
 GITHUB_REPO="slowdns-manager"
-GITHUB_BRANCH="main"
+GITHUB_BRANCH="${SLOWDNS_BRANCH:-v9}"
 SCRIPT_NAME="slowdns_script.sh"
 GITHUB_URL="https://raw.githubusercontent.com/${GITHUB_USER}/${GITHUB_REPO}/${GITHUB_BRANCH}/${SCRIPT_NAME}"
 
@@ -200,7 +200,7 @@ show_error() {
     echo -e "${CYAN}Manual Installation:${NC}"
     echo ""
     echo -e "  ${WHITE}# Download the script directly${NC}"
-    echo -e "  ${YELLOW}wget https://raw.githubusercontent.com/Samwelmushi/slowdns-manager/main/slowdns_script.sh${NC}"
+    echo -e "  ${YELLOW}wget https://raw.githubusercontent.com/Samwelmushi23/slowdns-manager/v9/slowdns_script.sh${NC}"
     echo ""
     echo -e "  ${WHITE}# Make it executable${NC}"
     echo -e "  ${YELLOW}chmod +x slowdns_script.sh${NC}"
@@ -209,7 +209,7 @@ show_error() {
     echo -e "  ${YELLOW}sudo ./slowdns_script.sh${NC}"
     echo ""
     echo -e "${CYAN}For support:${NC}"
-    echo -e "  ${WHITE}Visit: ${YELLOW}https://github.com/Samwelmushi/slowdns-manager/issues${NC}"
+    echo -e "  ${WHITE}Visit: ${YELLOW}https://github.com/Samwelmushi23/slowdns-manager/issues${NC}"
     echo ""
 }
 

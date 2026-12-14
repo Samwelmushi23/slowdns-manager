@@ -1,5 +1,15 @@
 # Changelog
 
+## 9.3.2 — 2026-12-14
+
+### Fixed
+- **HTTP Custom could not connect ("SlowDNS: Failed to start (code: -1)")** with dnstt v1.20260501.0 and newer.
+  That dnstt release rejects any client whose handshake carries a payload (server log:
+  `acceptStreams: unexpected client payload`), and HTTP Custom's SlowDNS client sends one.
+  The build now turns that check off, as in older dnstt releases.
+- Existing servers: run `slowdns --step dnstt` (or answer **Y** to "Rebuild dnstt") to rebuild with the fix.
+  Keys and users are kept.
+
 ## 9.3.1 — 2026-12-14
 
 ### Fixed

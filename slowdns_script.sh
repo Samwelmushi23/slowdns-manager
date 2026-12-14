@@ -23,7 +23,7 @@ if locale -a 2>/dev/null | grep -qiE '^c\.utf-?8$'; then
     export LC_ALL=C.UTF-8
 fi
 
-VERSION="9.3.1"
+VERSION="9.3.2"
 
 #============================================
 # PATHS & DEFAULTS
@@ -39,6 +39,7 @@ STEP_LOG="$LOG_DIR/install.log"
 DNSTT_SERVER="/usr/local/bin/dnstt-server"
 DNSTT_CLIENT="/usr/local/bin/dnstt-client"
 KCP_PATCH_FLAG="$INSTALL_DIR/kcp_patch_ok"
+COMPAT_FLAG="$INSTALL_DIR/client_compat_ok"
 XRAY_BIN="/usr/local/bin/xray"
 XRAY_CONFIG="/usr/local/etc/xray/config.json"
 SYSCTL_FILE="/etc/sysctl.d/99-slowdns.conf"
@@ -544,6 +545,16 @@ GOEOF
     return 0
 }
 
+# dnstt v1.20260501+ rejects a Noise handshake that carries a payload
+# ("unexpected client payload"). HTTP Custom and other SlowDNS apps send one,
+# so turn that check off, as in older dnstt releases.
+patch_dnstt_compat() {
+    local f="$1/noise/noise.go"
+    [[ -f "$f" ]] || return 0
+    sed -i 's/if len(payload) != 0 {/if false \&\& len(payload) != 0 {/' "$f"
+    return 0
+}
+
 go_build() { # pkgdir output
     (cd "$1" && CGO_ENABLED=0 GOTOOLCHAIN=auto go build -trimpath -ldflags="-s -w" -o "$2" .)
 }
@@ -553,18 +564,21 @@ build_dnstt() {
     export GOPATH=/root/go GOCACHE=/root/.cache/go-build GOTOOLCHAIN=auto
     local src=/tmp/dnstt-src
     fetch_dnstt_source "$src" || { echo "Could not download dnstt source"; return 1; }
-    rm -f "$KCP_PATCH_FLAG"
+    rm -f "$KCP_PATCH_FLAG" "$COMPAT_FLAG"
+    patch_dnstt_compat "$src"
     if patch_dnstt_source "$src" && go_build "$src/dnstt-server" "$DNSTT_SERVER"; then
         touch "$KCP_PATCH_FLAG"
         echo "dnstt-server built with adjustable KCP window"
     else
         echo "KCP patch not usable on this dnstt version — building stock dnstt"
         fetch_dnstt_source "$src" || return 1
+        patch_dnstt_compat "$src"
         go_build "$src/dnstt-server" "$DNSTT_SERVER" || return 1
     fi
     go_build "$src/dnstt-client" "$DNSTT_CLIENT" || true
     chmod +x "$DNSTT_SERVER" "$DNSTT_CLIENT" 2>/dev/null || true
     rm -rf "$src"
+    [[ -x "$DNSTT_SERVER" ]] && touch "$COMPAT_FLAG"
     [[ -x "$DNSTT_SERVER" ]]
 }
 
@@ -946,7 +960,7 @@ setup_all() {
 
     # dnstt already built (e.g. with: slowdns --step dnstt) — rebuilding takes minutes
     local rebuild="yes"
-    if [[ -x "$DNSTT_SERVER" && -f "$KCP_PATCH_FLAG" ]]; then
+    if [[ -x "$DNSTT_SERVER" && -f "$KCP_PATCH_FLAG" && -f "$COMPAT_FLAG" ]]; then
         echo ""
         ui_info "dnstt is already built with the KCP patch."
         ui_confirm "Rebuild dnstt anyway?" N || rebuild="no"
@@ -1571,7 +1585,7 @@ step_done() {
                 command -v "$c" >/dev/null 2>&1 || return 1
             done ;;
         go)     [[ -x /usr/local/go/bin/go ]] || command -v go >/dev/null 2>&1 ;;
-        dnstt)  [[ -x "$DNSTT_SERVER" ]] ;;
+        dnstt)  [[ -x "$DNSTT_SERVER" && -f "$COMPAT_FLAG" ]] ;;
         xray)   [[ -x "$XRAY_BIN" ]] ;;
         tuning) [[ -f "$SYSCTL_FILE" ]] ;;
         ssh)    [[ -f "$SSHD_DROPIN" ]] ;;

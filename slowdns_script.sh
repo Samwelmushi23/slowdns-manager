@@ -1,47 +1,41 @@
 #!/bin/bash
 
 ##############################################################################
-# SLOWDNS MANAGER v9.0 - DNSTT + V2RAY (VLESS) EDITION
-# Created By THE KING 👑 💯
+#  SLOWDNS MANAGER v9.1  —  DNSTT + V2RAY (VLESS) EDITION
+#  Created By THE KING 👑 💯
 #
-# Two tunnel modes over the same SlowDNS (dnstt) tunnel:
-#   * V2RAY mode : dnstt -> Xray VLESS + WebSocket on 127.0.0.1  (recommended)
-#   * SSH mode   : dnstt -> OpenSSH
+#  Two tunnel modes over the same SlowDNS (dnstt) tunnel:
+#    • V2RAY mode : phone → DNS → dnstt → Xray VLESS + WebSocket   (recommended)
+#    • SSH mode   : phone → DNS → dnstt → OpenSSH
 #
-# What actually makes it faster (MTU stays 512):
-#   1. Bigger KCP window inside dnstt (patched at build time, adjustable
-#      from the menu without rebuilding). Stock dnstt keeps only a small
-#      number of packets in flight, which caps speed on slow DNS paths.
-#   2. Port 53 answered directly by dnstt, with connection tracking turned
-#      off for DNS packets (no NAT redirect, no conntrack table to fill up).
-#   3. Bigger default UDP socket buffers so bursts of 512-byte DNS packets
-#      are not dropped (the status screen shows real drop counters).
-#   4. V2Ray mode avoids double encryption (dnstt already encrypts).
-#   5. BBR + fq on the server's internet side.
+#  Speed work (MTU stays 512):
+#    1. Adjustable KCP window inside dnstt (patched at build time)
+#    2. dnstt answers UDP 53 itself, DNS packets skip conntrack
+#    3. 4 MB default UDP buffers (no drops on 512-byte bursts)
+#    4. V2Ray mode: no double encryption
+#    5. BBR + fq on the internet side
 ##############################################################################
 
 set -o pipefail 2>/dev/null || true
 
-VERSION="9.0.0"
+# UTF-8 so spinners, lines and alignment render correctly on fresh servers
+if locale -a 2>/dev/null | grep -qiE '^c\.utf-?8$'; then
+    export LC_ALL=C.UTF-8
+fi
 
-# Colors
-RED='\033[0;31m'
-GREEN='\033[0;32m'
-YELLOW='\033[1;33m'
-BLUE='\033[0;34m'
-PURPLE='\033[0;35m'
-CYAN='\033[0;36m'
-WHITE='\033[1;37m'
-DIM='\033[2m'
-NC='\033[0m'
+VERSION="9.1.0"
 
-# Paths
+#============================================
+# PATHS & DEFAULTS
+#============================================
+
 INSTALL_DIR="/etc/dnstt"
 DATA_DIR="/etc/slowdns"
 SETTINGS="$DATA_DIR/settings.conf"
 USER_DB="$DATA_DIR/users.db"
 OLD_USER_DB="$DATA_DIR/users.txt"
 LOG_DIR="/var/log/dnstt"
+STEP_LOG="$LOG_DIR/install.log"
 DNSTT_SERVER="/usr/local/bin/dnstt-server"
 DNSTT_CLIENT="/usr/local/bin/dnstt-client"
 KCP_PATCH_FLAG="$INSTALL_DIR/kcp_patch_ok"
@@ -59,7 +53,10 @@ DNSTT_GIT="https://www.bamsoftware.com/git/dnstt.git"
 DNSTT_MODULE="www.bamsoftware.com/git/dnstt.git"
 XRAY_INSTALLER="https://github.com/XTLS/Xray-install/raw/main/install-release.sh"
 
-# Defaults (overridden by settings.conf)
+STATUS_SAMPLE_SECS="${SLOWDNS_SAMPLE_SECS:-10}"
+SPEEDTEST_SECS="${SLOWDNS_SPEEDTEST_SECS:-30}"
+
+# Settings (saved in settings.conf)
 MODE="vless"
 MTU=512
 KCP_WINDOW=512
@@ -67,61 +64,221 @@ NS_DOMAIN=""
 TUNNEL_DOMAIN=""
 SSH_PORT=22
 XRAY_PORT=10085
-WS_PATH="/slowdns"
+WS_PATH=""
 LISTEN_PORT=53
+CLIENT_DNS="169.255.187.58"
+SERVER_IP=""
 
 #============================================
-# HELPERS
+# LOOK & FEEL
 #============================================
 
-show_banner() {
-    clear
-    echo -e "${CYAN}"
-    cat << "EOF"
-╔═══════════════════════════════════════════════════════════════╗
-║   ███████╗██╗      ██████╗ ██╗    ██╗██████╗ ███╗   ██╗███████╗║
-║   ██╔════╝██║     ██╔═══██╗██║    ██║██╔══██╗████╗  ██║██╔════╝║
-║   ███████╗██║     ██║   ██║██║ █╗ ██║██║  ██║██╔██╗ ██║███████╗║
-║   ╚════██║██║     ██║   ██║██║███╗██║██║  ██║██║╚██╗██║╚════██║║
-║   ███████║███████╗╚██████╔╝╚███╔███╔╝██████╔╝██║ ╚████║███████║║
-║   ╚══════╝╚══════╝ ╚═════╝  ╚══╝╚══╝ ╚═════╝ ╚═╝  ╚═══╝╚══════╝║
-║                                                               ║
-║          SLOWDNS MANAGER v9  •  DNSTT + V2RAY (VLESS)         ║
-║                                                               ║
-║               ╔═══════════════════════════════╗               ║
-║               ║   CREATED BY THE KING 👑 💯   ║               ║
-║               ╚═══════════════════════════════╝               ║
-╚═══════════════════════════════════════════════════════════════╝
-EOF
-    echo -e "${NC}"
+setup_colors() {
+    NC="" BOLD="" DIM="" C1="" C2="" C3="" GOLD="" GRN="" RED="" YEL="" GRY="" WHT=""
+    GRAD=()
+    [[ -t 1 && -z "${NO_COLOR:-}" ]] || return 0
+    NC=$'\e[0m' BOLD=$'\e[1m' DIM=$'\e[2m'
+    if (( $(tput colors 2>/dev/null || echo 8) >= 256 )); then
+        C1=$'\e[38;5;45m'    # cyan
+        C2=$'\e[38;5;141m'   # violet
+        C3=$'\e[38;5;81m'    # light blue
+        GOLD=$'\e[1;38;5;220m'
+        GRN=$'\e[38;5;84m'
+        RED=$'\e[38;5;203m'
+        YEL=$'\e[38;5;221m'
+        GRY=$'\e[38;5;245m'
+        WHT=$'\e[1;38;5;255m'
+        GRAD=($'\e[38;5;51m' $'\e[38;5;45m' $'\e[38;5;39m' $'\e[38;5;69m' $'\e[38;5;105m' $'\e[38;5;141m')
+    else
+        C1=$'\e[0;36m' C2=$'\e[0;35m' C3=$'\e[0;34m' GOLD=$'\e[1;33m' GRN=$'\e[0;32m'
+        RED=$'\e[0;31m' YEL=$'\e[0;33m' GRY=$'\e[0;37m' WHT=$'\e[1;37m'
+        GRAD=("$C1" "$C1" "$C3" "$C3" "$C2" "$C2")
+    fi
 }
 
-press_enter() { echo ""; read -rp "Press Enter to continue..." _; }
+term_cols() { local c; c=$(tput cols 2>/dev/null || echo 80); [[ "$c" =~ ^[0-9]+$ ]] || c=80; echo "$c"; }
 
-log_message() {
-    mkdir -p "$LOG_DIR"
-    echo -e "${CYAN}[$(date '+%H:%M:%S')]${NC} $1"
-    echo "[$(date '+%F %T')] $1" | sed 's/\x1b\[[0-9;]*m//g' >> "$LOG_DIR/manager.log"
+# A horizontal rule: ui_rule [width]
+ui_rule() {
+    local w=${1:-$(( $(term_cols) > 66 ? 62 : $(term_cols) - 4 ))} line
+    printf -v line '%*s' "$w" ''
+    printf '  %s%s%s\n' "$GRY" "${line// /─}" "$NC"
 }
-log_error()   { echo -e "${RED}[ERROR]${NC} $1";   mkdir -p "$LOG_DIR"; echo "[$(date '+%F %T')] [ERROR] $1" >> "$LOG_DIR/manager.log"; }
-log_success() { echo -e "${GREEN}[OK]${NC} $1";    mkdir -p "$LOG_DIR"; echo "[$(date '+%F %T')] [OK] $1" >> "$LOG_DIR/manager.log"; }
-title_box() {
-    echo -e "${CYAN}╔═══════════════════════════════════════════════════════╗${NC}"
-    printf "${CYAN}║${NC} ${WHITE}%-53s${NC} ${CYAN}║${NC}\n" "$1"
-    echo -e "${CYAN}╚═══════════════════════════════════════════════════════╝${NC}"
+
+ui_header() {
+    clear 2>/dev/null || true
+    local logo=(
+"███████╗██╗      ██████╗ ██╗    ██╗██████╗ ███╗   ██╗███████╗"
+"██╔════╝██║     ██╔═══██╗██║    ██║██╔══██╗████╗  ██║██╔════╝"
+"███████╗██║     ██║   ██║██║ █╗ ██║██║  ██║██╔██╗ ██║███████╗"
+"╚════██║██║     ██║   ██║██║███╗██║██║  ██║██║╚██╗██║╚════██║"
+"███████║███████╗╚██████╔╝╚███╔███╔╝██████╔╝██║ ╚████║███████║"
+"╚══════╝╚══════╝ ╚═════╝  ╚══╝╚══╝ ╚═════╝ ╚═╝  ╚═══╝╚══════╝")
+    echo ""
+    if [[ "${1:-}" == "big" ]] && (( $(term_cols) >= 68 )); then
+        local i
+        for i in "${!logo[@]}"; do
+            printf '  %s%s%s\n' "${GRAD[$i]:-}" "${logo[$i]}" "$NC"
+        done
+        echo ""
+        printf '  %sDNSTT + V2RAY MANAGER%s  %s·%s  %sv%s%s  %s·%s  %sby THE KING%s 👑\n' \
+            "$WHT" "$NC" "$GRY" "$NC" "$C1" "$VERSION" "$NC" "$GRY" "$NC" "$GOLD" "$NC"
+    else
+        printf '  %s◆ SLOWDNS MANAGER%s %sv%s%s\n' "$C1$BOLD" "$NC" "$GRY" "$VERSION" "$NC"
+        printf '  %sDNSTT + V2RAY%s · %sby THE KING%s 👑\n' "$WHT" "$NC" "$GOLD" "$NC"
+    fi
+    ui_rule
+}
+
+# Status lines under the header
+ui_statusbar() {
+    if ! is_installed; then
+        printf '  %s●%s %sNot installed%s  %s— choose 1 to install%s\n' "$YEL" "$NC" "$WHT" "$NC" "$GRY" "$NC"
+        ui_rule
+        return
+    fi
+    local d x
+    d=$(svc_badge dnstt)
+    if [[ "$MODE" == "vless" ]]; then x=$(svc_badge xray); else x="${GRY}○ off${NC}"; fi
+    printf '  %sdnstt%s %s   %sxray%s %s   %smode%s %s%s%s\n' \
+        "$GRY" "$NC" "$d" "$GRY" "$NC" "$x" "$GRY" "$NC" "$C1" "$(mode_label)" "$NC"
+    printf '  %sip%s %s%s%s   %smtu%s %s   %skcp%s %s   %susers%s %s\n' \
+        "$GRY" "$NC" "$WHT" "${SERVER_IP:-?}" "$NC" "$GRY" "$NC" "$MTU" "$GRY" "$NC" "$KCP_WINDOW" \
+        "$GRY" "$NC" "$(active_user_count)"
+    ui_rule
+}
+
+svc_badge() {
+    if systemctl is-active --quiet "$1" 2>/dev/null; then printf '%s● running%s' "$GRN" "$NC"
+    else printf '%s● stopped%s' "$RED" "$NC"; fi
+}
+
+ui_title() { # page title
+    echo ""
+    printf '  %s◆%s %s%s%s\n' "$C2" "$NC" "$WHT" "$1" "$NC"
     echo ""
 }
 
+ui_section() { printf '\n  %s%s%s\n' "$GRY" "$1" "$NC"; }
+
+# ui_item key label [description] [color]
+ui_item() {
+    local key="$1" label="$2" desc="${3:-}" color="${4:-$WHT}"
+    if (( $(term_cols) >= 68 )) && [[ -n "$desc" ]]; then
+        printf '   %s%2s%s %s›%s  %s%-26s%s %s%s%s\n' "$GOLD" "$key" "$NC" "$GRY" "$NC" "$color" "$label" "$NC" "$GRY" "$desc" "$NC"
+    else
+        printf '   %s%2s%s %s›%s  %s%s%s\n' "$GOLD" "$key" "$NC" "$GRY" "$NC" "$color" "$label" "$NC"
+    fi
+}
+
+ui_kv() { printf '   %s%-16s%s %s\n' "$GRY" "$1" "$NC" "$2"; }
+
+# Card rows: left accent bar, never misaligned (no right border)
+ui_card_top()    { printf '\n  %s┏━%s %s%s%s\n' "$C2" "$NC" "$WHT" "$1" "$NC"; }
+ui_card_row() { # long values move to their own line so nothing wraps badly
+    local plain
+    plain=$(printf '%s' "$2" | sed 's/\x1b\[[0-9;]*m//g')
+    if (( ${#plain} + 22 > $(term_cols) )); then
+        printf '  %s┃%s  %s%s%s\n' "$C2" "$NC" "$GRY" "$1" "$NC"
+        printf '  %s┃%s    %s\n' "$C2" "$NC" "$2"
+    else
+        printf '  %s┃%s  %s%-15s%s %s\n' "$C2" "$NC" "$GRY" "$1" "$NC" "$2"
+    fi
+}
+ui_card_text()   { printf '  %s┃%s  %s\n' "$C2" "$NC" "$1"; }
+ui_card_bottom() {
+    local w line
+    w=$(( $(term_cols) - 6 )); (( w > 48 )) && w=48
+    printf -v line '%*s' "$w" ''
+    printf '  %s┗%s%s\n' "$C2" "${line// /━}" "$NC"
+}
+
+ui_ok()   { printf '  %s✔%s %s\n' "$GRN" "$NC" "$1"; logf "OK $1"; }
+ui_err()  { printf '  %s✖%s %s\n' "$RED" "$NC" "$1"; logf "ERROR $1"; }
+ui_warn() { printf '  %s!%s %s\n' "$YEL" "$NC" "$1"; logf "WARN $1"; }
+ui_info() { printf '  %s➜%s %s\n' "$C1" "$NC" "$1"; }
+
+logf() {
+    mkdir -p "$LOG_DIR" 2>/dev/null || return 0
+    printf '[%s] %s\n' "$(date '+%F %T')" "$1" | sed 's/\x1b\[[0-9;]*m//g' >> "$LOG_DIR/manager.log" 2>/dev/null || true
+}
+
+ui_ask() { # ui_ask "Question" [default] -> REPLY
+    local q="$1" def="${2:-}"
+    if [[ -n "$def" ]]; then
+        printf '  %s❯%s %s %s[%s]%s: ' "$C1" "$NC" "$q" "$GRY" "$def" "$NC"
+    else
+        printf '  %s❯%s %s: ' "$C1" "$NC" "$q"
+    fi
+    IFS= read -r REPLY || REPLY=""
+    [[ -z "$REPLY" ]] && REPLY="$def"
+    return 0
+}
+
+ui_confirm() { # ui_confirm "Question" [Y|N]
+    local def="${2:-Y}" hint
+    [[ "$def" == "Y" ]] && hint="Y/n" || hint="y/N"
+    printf '  %s❯%s %s %s[%s]%s: ' "$C1" "$NC" "$1" "$GRY" "$hint" "$NC"
+    local a
+    IFS= read -r a || a=""
+    a=${a:-$def}
+    [[ "$a" =~ ^[Yy] ]]
+}
+
+ui_pause() {
+    echo ""
+    printf '  %sPress Enter to continue…%s' "$GRY" "$NC"
+    read -r _ || true
+}
+
+# Run a long step with a spinner; full output goes to the install log.
+run_step() { # run_step "Label" command args...
+    local label="$1"; shift
+    local start=$SECONDS rc=0
+    mkdir -p "$LOG_DIR"
+    printf '\n=== [%s] %s\n' "$(date '+%F %T')" "$label" >> "$STEP_LOG"
+    if [[ -t 1 ]]; then
+        "$@" >> "$STEP_LOG" 2>&1 &
+        local pid=$! i=0 frames='⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏'
+        tput civis 2>/dev/null || true
+        while kill -0 "$pid" 2>/dev/null; do
+            printf '\r  %s%s%s %s' "$C1" "${frames:$(( i % 10 )):1}" "$NC" "$label"
+            i=$(( i + 1 ))
+            sleep 0.1
+        done
+        wait "$pid" || rc=$?
+        tput cnorm 2>/dev/null || true
+        printf '\r\e[K'
+    else
+        "$@" >> "$STEP_LOG" 2>&1 || rc=$?
+    fi
+    local t=$(( SECONDS - start ))
+    if (( rc == 0 )); then
+        printf '  %s✔%s %-38s %s%ss%s\n' "$GRN" "$NC" "$label" "$GRY" "$t" "$NC"
+        logf "STEP OK $label"
+    else
+        printf '  %s✖%s %-38s %sfailed%s\n' "$RED" "$NC" "$label" "$RED" "$NC"
+        logf "STEP FAILED $label"
+        printf '  %sLast lines of %s:%s\n' "$GRY" "$STEP_LOG" "$NC"
+        tail -n 8 "$STEP_LOG" | sed 's/^/      /'
+    fi
+    return $rc
+}
+
+#============================================
+# GENERAL HELPERS
+#============================================
+
 check_root() {
     if [[ $EUID -ne 0 ]]; then
-        echo -e "${RED}ERROR: run as root:  sudo bash $0${NC}"
+        echo "ERROR: run as root:  sudo bash $0"
         exit 1
     fi
 }
 
 check_os() {
     if [[ ! -f /etc/debian_version ]]; then
-        echo -e "${RED}ERROR: v9 supports Debian / Ubuntu only${NC}"
+        echo "ERROR: this script supports Debian / Ubuntu only"
         exit 1
     fi
 }
@@ -129,7 +286,7 @@ check_os() {
 init_dirs() {
     mkdir -p "$INSTALL_DIR" "$DATA_DIR" "$LOG_DIR"
     chmod 700 "$DATA_DIR" "$INSTALL_DIR"
-    # Migrate v8 user list (user|pass|expiry|created) -> v9 (type|user|secret|expiry|created)
+    # Migrate v8 users (user|pass|expiry|created) -> v9 (type|user|secret|expiry|created)
     if [[ -s "$OLD_USER_DB" && ! -s "$USER_DB" ]]; then
         awk -F'|' 'NF>=3 {print "ssh|"$1"|"$2"|"$3"|"$4}' "$OLD_USER_DB" > "$USER_DB"
         mv "$OLD_USER_DB" "$OLD_USER_DB.v8-backup"
@@ -157,46 +314,47 @@ SSH_PORT="$SSH_PORT"
 XRAY_PORT="$XRAY_PORT"
 WS_PATH="$WS_PATH"
 LISTEN_PORT="$LISTEN_PORT"
+CLIENT_DNS="$CLIENT_DNS"
+SERVER_IP="$SERVER_IP"
 EOF
     chmod 600 "$SETTINGS"
 }
 
-public_ip() {
-    curl -4 -s --max-time 6 https://api.ipify.org 2>/dev/null \
-        || curl -4 -s --max-time 6 https://ifconfig.me 2>/dev/null \
-        || echo "YOUR_SERVER_IP"
+detect_public_ip() {
+    local ip
+    ip=$(curl -4 -s --max-time 6 https://api.ipify.org 2>/dev/null)
+    [[ "$ip" =~ ^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$ ]] || ip=$(curl -4 -s --max-time 6 https://ifconfig.me 2>/dev/null)
+    [[ "$ip" =~ ^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$ ]] || ip=$(hostname -I 2>/dev/null | awk '{print $1}')
+    echo "${ip:-YOUR_SERVER_IP}"
 }
 
 is_installed() { [[ -x "$DNSTT_SERVER" && -f "$SETTINGS" && -s "$INSTALL_DIR/server.key" ]]; }
 
-mode_label() {
-    if [[ "$MODE" == "vless" ]]; then echo "V2Ray (VLESS + WS)"; else echo "SSH"; fi
-}
+mode_label() { if [[ "$MODE" == "vless" ]]; then echo "V2Ray"; else echo "SSH"; fi; }
 
 new_uuid() { cat /proc/sys/kernel/random/uuid; }
 
 valid_name() { [[ "$1" =~ ^[a-zA-Z0-9_][a-zA-Z0-9_.-]{1,31}$ ]]; }
+
+valid_domain() { [[ "$1" =~ ^([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,}$ ]]; }
+
+active_user_count() {
+    awk -F'|' -v t="$(date +%F)" 'NF>=4 && $4 > t {n++} END {print n+0}' "$USER_DB" 2>/dev/null || echo 0
+}
+
+kcp_note() { [[ -f "$KCP_PATCH_FLAG" ]] || printf ' %s(stock build — inactive)%s' "$YEL" "$NC"; }
 
 #============================================
 # DEPENDENCIES
 #============================================
 
 install_dependencies() {
-    log_message "${YELLOW}📦 Installing packages...${NC}"
     export DEBIAN_FRONTEND=noninteractive
-    if ! apt-get update -qq; then
-        log_error "apt-get update failed (check internet / sources.list)"
-        return 1
-    fi
-    local pkgs="curl wget git ca-certificates jq dnsutils iproute2 iptables openssh-server bc cron unzip procps e2fsprogs"
-    # shellcheck disable=SC2086
-    if ! apt-get install -y -qq $pkgs; then
-        log_error "Package installation failed"
-        return 1
-    fi
-    systemctl enable --now cron >/dev/null 2>&1 || true
-    systemctl enable --now ssh >/dev/null 2>&1 || systemctl enable --now sshd >/dev/null 2>&1 || true
-    log_success "Packages installed"
+    apt-get update -q || return 1
+    apt-get install -y -q curl wget git ca-certificates jq dnsutils iproute2 iptables \
+        openssh-server bc cron unzip procps e2fsprogs ncurses-bin || return 1
+    systemctl enable --now cron || true
+    systemctl enable --now ssh || systemctl enable --now sshd || true
 }
 
 install_golang() {
@@ -205,11 +363,10 @@ install_golang() {
         local have
         have=$(go version | awk '{print $3}' | sed 's/^go//')
         if [[ "$(printf '%s\n%s\n' "1.21" "$have" | sort -V | head -1)" == "1.21" ]]; then
-            log_success "Go $have already installed"
+            echo "Go $have already installed"
             return 0
         fi
     fi
-    log_message "${YELLOW}📦 Installing Go $GO_VERSION_WANTED...${NC}"
     local arch
     case "$(uname -m)" in
         x86_64)  arch="amd64" ;;
@@ -218,30 +375,23 @@ install_golang() {
         *)       arch="amd64" ;;
     esac
     local tarball="go${GO_VERSION_WANTED}.linux-${arch}.tar.gz"
-    if ! wget -q -O "/tmp/$tarball" "https://go.dev/dl/$tarball"; then
-        log_error "Could not download Go"
-        return 1
-    fi
+    wget -q -O "/tmp/$tarball" "https://go.dev/dl/$tarball" || return 1
     rm -rf /usr/local/go
-    tar -C /usr/local -xzf "/tmp/$tarball" && rm -f "/tmp/$tarball"
+    tar -C /usr/local -xzf "/tmp/$tarball" || return 1
+    rm -f "/tmp/$tarball"
     echo 'export PATH=$PATH:/usr/local/go/bin' > /etc/profile.d/golang.sh
-    if ! command -v go >/dev/null 2>&1; then
-        log_error "Go install failed"
-        return 1
-    fi
-    log_success "$(go version)"
+    command -v go >/dev/null 2>&1 && go version
 }
 
 #============================================
 # DNSTT: FETCH, PATCH (KCP WINDOW), BUILD
 #============================================
 
-# Download dnstt source into $1. Primary: bamsoftware git. Fallback: Go module proxy.
-fetch_dnstt_source() {
+fetch_dnstt_source() { # dest
     local dest="$1"
     rm -rf "$dest"
     if git clone -q --depth 1 "$DNSTT_GIT" "$dest" 2>/dev/null; then
-        echo "  source: bamsoftware.com (git)"
+        echo "dnstt source: bamsoftware.com"
         return 0
     fi
     local tmp dir
@@ -251,39 +401,34 @@ fetch_dnstt_source() {
     rm -rf "$tmp"
     if [[ -n "$dir" && -d "$dir/dnstt-server" ]]; then
         cp -r "$dir" "$dest" && chmod -R u+w "$dest"
-        echo "  source: proxy.golang.org (Go module mirror)"
+        echo "dnstt source: proxy.golang.org"
         return 0
     fi
     return 1
 }
 
-# Patch dnstt so the KCP window can be set with the DNSTT_KCP_WINDOW
-# environment variable, and enlarge the internal packet queues so a bigger
-# window is not limited by queue drops. Returns 0 if the window patch applied.
+# Make the KCP window settable via DNSTT_KCP_WINDOW, enlarge packet queues.
+# Returns 0 only if the window patch applied.
 patch_dnstt_source() {
     local src="$1" applied=1 f
-
-    # 1) helper that reads the window from the environment (falls back to stock value)
     cat > "$src/dnstt-server/kcpwindow.go" << 'GOEOF'
 package main
 
-// Added by slowdns-manager: lets the KCP window size be tuned with the
-// DNSTT_KCP_WINDOW environment variable. Falls back to the stock value.
+// Added by slowdns-manager: the KCP window size can be tuned with the
+// DNSTT_KCP_WINDOW environment variable.
 
 import (
 	"os"
 	"strconv"
 )
 
-func kcpWindow(stock int) int {
+func kcpWindow(def int) int {
 	if v, err := strconv.Atoi(os.Getenv("DNSTT_KCP_WINDOW")); err == nil && v >= 32 && v <= 8192 {
 		return v
 	}
-	return stock
+	return def
 }
 GOEOF
-
-    # 2) wrap every SetWindowSize(a, b) call in dnstt-server
     for f in "$src"/dnstt-server/*.go; do
         [[ "$f" == *kcpwindow.go ]] && continue
         if grep -q 'SetWindowSize(' "$f"; then
@@ -291,74 +436,51 @@ GOEOF
             grep -q 'SetWindowSize(kcpWindow(' "$f" && applied=0
         fi
     done
-
-    # 3) bigger internal queues (const QueueSize = N) so packets are not dropped
+    if [[ $applied -ne 0 ]]; then
+        rm -f "$src/dnstt-server/kcpwindow.go"
+        return 1
+    fi
     while IFS= read -r f; do
         sed -i -E 's/(QueueSize[[:space:]]*=[[:space:]]*)[0-9]+/\12048/' "$f"
     done < <(grep -rlE 'QueueSize[[:space:]]*=[[:space:]]*[0-9]+' "$src" --include='*.go' 2>/dev/null)
-
-    if [[ $applied -ne 0 ]]; then
-        rm -f "$src/dnstt-server/kcpwindow.go"
-    fi
-    return $applied
+    return 0
 }
 
-go_build() { # $1 = package dir, $2 = output
+go_build() { # pkgdir output
     (cd "$1" && CGO_ENABLED=0 GOTOOLCHAIN=auto go build -trimpath -ldflags="-s -w" -o "$2" .)
 }
 
 build_dnstt() {
-    log_message "${YELLOW}🔨 Building dnstt (with KCP window patch)...${NC}"
     export PATH="$PATH:/usr/local/go/bin"
     export GOPATH=/root/go GOCACHE=/root/.cache/go-build GOTOOLCHAIN=auto
     local src=/tmp/dnstt-src
-
-    if ! fetch_dnstt_source "$src"; then
-        log_error "Could not download dnstt source (bamsoftware.com and proxy.golang.org both failed)"
-        return 1
-    fi
-
+    fetch_dnstt_source "$src" || { echo "Could not download dnstt source"; return 1; }
     rm -f "$KCP_PATCH_FLAG"
-    if patch_dnstt_source "$src"; then
-        if go_build "$src/dnstt-server" "$DNSTT_SERVER"; then
-            touch "$KCP_PATCH_FLAG"
-            log_success "dnstt-server built WITH adjustable KCP window"
-        else
-            log_error "Patched build failed — building stock dnstt instead"
-            fetch_dnstt_source "$src" >/dev/null || return 1
-            go_build "$src/dnstt-server" "$DNSTT_SERVER" || { log_error "dnstt-server build failed"; return 1; }
-            log_message "${YELLOW}⚠ Using stock dnstt (KCP window setting will have no effect)${NC}"
-        fi
+    if patch_dnstt_source "$src" && go_build "$src/dnstt-server" "$DNSTT_SERVER"; then
+        touch "$KCP_PATCH_FLAG"
+        echo "dnstt-server built with adjustable KCP window"
     else
-        log_message "${YELLOW}⚠ KCP patch did not match this dnstt version — building stock${NC}"
-        fetch_dnstt_source "$src" >/dev/null || return 1
-        go_build "$src/dnstt-server" "$DNSTT_SERVER" || { log_error "dnstt-server build failed"; return 1; }
+        echo "KCP patch not usable on this dnstt version — building stock dnstt"
+        fetch_dnstt_source "$src" || return 1
+        go_build "$src/dnstt-server" "$DNSTT_SERVER" || return 1
     fi
-    go_build "$src/dnstt-client" "$DNSTT_CLIENT" >/dev/null 2>&1 || true
+    go_build "$src/dnstt-client" "$DNSTT_CLIENT" || true
     chmod +x "$DNSTT_SERVER" "$DNSTT_CLIENT" 2>/dev/null || true
     rm -rf "$src"
     [[ -x "$DNSTT_SERVER" ]]
 }
 
-generate_keys() {
+generate_keys() { # keep(yes/no)
     cd "$INSTALL_DIR" || return 1
-    if [[ -s server.key && -s server.pub ]]; then
-        echo ""
-        echo -e "${YELLOW}Existing tunnel keys found.${NC} Keeping them means old client configs keep working."
-        read -rp "Keep existing keys? [Y/n]: " keep
-        if [[ ! "$keep" =~ ^[Nn]$ ]]; then
-            log_success "Keeping existing keys"
-            return 0
-        fi
+    if [[ "$1" == "yes" && -s server.key && -s server.pub ]]; then
+        echo "Keeping existing keys"
+        return 0
     fi
     rm -f server.key server.pub
-    if ! "$DNSTT_SERVER" -gen-key -privkey-file server.key -pubkey-file server.pub; then
-        log_error "Key generation failed"
-        return 1
-    fi
+    "$DNSTT_SERVER" -gen-key -privkey-file server.key -pubkey-file server.pub || return 1
     chmod 600 server.key
     chmod 644 server.pub
-    log_success "New keys generated"
+    [[ -s server.pub ]]
 }
 
 #============================================
@@ -367,22 +489,15 @@ generate_keys() {
 
 install_xray() {
     if [[ -x "$XRAY_BIN" ]]; then
-        log_success "Xray already installed ($("$XRAY_BIN" version 2>/dev/null | head -1 | awk '{print $2}'))"
+        echo "Xray already installed"
         return 0
     fi
-    log_message "${YELLOW}📦 Installing Xray (V2Ray core)...${NC}"
-    if ! bash -c "$(curl -fsSL "$XRAY_INSTALLER")" @ install >/dev/null 2>&1; then
-        log_error "Xray install failed"
-        return 1
-    fi
-    log_success "Xray installed"
+    bash -c "$(curl -fsSL "$XRAY_INSTALLER")" @ install || return 1
+    [[ -x "$XRAY_BIN" ]]
 }
 
-# Build the clients JSON array from active VLESS users in the user DB.
 xray_clients_json() {
-    local today
-    today=$(date +%F)
-    awk -F'|' -v today="$today" '$1=="vless" && $4 > today {print $3"\t"$2}' "$USER_DB" \
+    awk -F'|' -v today="$(date +%F)" '$1=="vless" && $4 > today {print $3"\t"$2}' "$USER_DB" \
         | jq -R -s -c 'split("\n") | map(select(length > 0) | split("\t") | {id: .[0], email: .[1]})'
 }
 
@@ -417,24 +532,24 @@ xray_config_json() {
     }'
 }
 
-# Write the Xray config from the user DB. Restarts Xray if it changed and mode is vless.
+# Write Xray config from the user DB; restart Xray only if something changed.
 apply_xray_config() {
     [[ -x "$XRAY_BIN" ]] || return 0
     mkdir -p "$(dirname "$XRAY_CONFIG")"
-    local tmp
+    local tmp strip='del(.inbounds[0].settings.clients[] | select(.email=="placeholder-no-users"))'
     tmp=$(mktemp)
     xray_config_json > "$tmp" || { rm -f "$tmp"; return 1; }
-    # compare ignoring the random placeholder id
-    if [[ -f "$XRAY_CONFIG" ]] && diff -q <(jq 'del(.inbounds[0].settings.clients[] | select(.email=="placeholder-no-users"))' "$tmp") \
-                                         <(jq 'del(.inbounds[0].settings.clients[] | select(.email=="placeholder-no-users"))' "$XRAY_CONFIG" 2>/dev/null) >/dev/null; then
+    if [[ -f "$XRAY_CONFIG" ]] && diff -q <(jq "$strip" "$tmp") <(jq "$strip" "$XRAY_CONFIG" 2>/dev/null) >/dev/null; then
         rm -f "$tmp"
     else
+        if ! "$XRAY_BIN" run -test -config "$tmp" >/dev/null 2>&1; then
+            rm -f "$tmp"
+            ui_err "Xray rejected the new config (kept the old one)"
+            return 1
+        fi
         mv "$tmp" "$XRAY_CONFIG"
         chmod 644 "$XRAY_CONFIG"
-        if [[ "$MODE" == "vless" ]]; then
-            "$XRAY_BIN" run -test -config "$XRAY_CONFIG" >/dev/null 2>&1 || { log_error "Xray config test failed"; return 1; }
-            systemctl restart xray >/dev/null 2>&1
-        fi
+        [[ "$MODE" == "vless" ]] && systemctl restart xray >/dev/null 2>&1
     fi
     if [[ "$MODE" == "vless" ]]; then
         systemctl enable xray >/dev/null 2>&1
@@ -442,35 +557,28 @@ apply_xray_config() {
     else
         systemctl disable --now xray >/dev/null 2>&1 || true
     fi
+    return 0
 }
 
 #============================================
-# SYSTEM TUNING (ONE PROFILE, 512-BYTE DNS PACKETS)
+# SYSTEM TUNING (ONE PROFILE FOR 512-BYTE DNS PACKETS)
 #============================================
 
 apply_system_tuning() {
-    log_message "${YELLOW}⚡ Applying network tuning (512B DNS profile)...${NC}"
-
-    # Remove v8 profiles: two files fought each other and the wrong one won after reboot
     rm -f /etc/sysctl.d/99-dnstt-ultra-v2.conf /etc/sysctl.d/99-dnstt-512b-tunnel.conf \
           /etc/security/limits.d/99-dnstt-ultra-v2.conf
-
     local cc="cubic"
     modprobe tcp_bbr 2>/dev/null || true
     if grep -qw bbr /proc/sys/net/ipv4/tcp_available_congestion_control 2>/dev/null; then
         cc="bbr"
         echo "tcp_bbr" > /etc/modules-load.d/slowdns.conf
     fi
-
     cat > "$SYSCTL_FILE" << EOF
-# slowdns-manager v$VERSION — one tuning profile (THE KING 👑)
-# Tunnel side: many small (512B) UDP packets -> big default UDP buffers so bursts are not dropped.
+# slowdns-manager v$VERSION — tuning profile (THE KING)
+# Tunnel side: many small (512B) UDP packets -> big default UDP buffers.
 # Internet side: Xray/SSH talking to websites -> BBR + fq.
-
 net.core.default_qdisc = fq
 net.ipv4.tcp_congestion_control = $cc
-
-# UDP / socket buffers (dnstt's socket uses the *default* size)
 net.core.rmem_max = 16777216
 net.core.wmem_max = 16777216
 net.core.rmem_default = 4194304
@@ -479,8 +587,6 @@ net.ipv4.udp_rmem_min = 16384
 net.ipv4.udp_wmem_min = 16384
 net.core.netdev_max_backlog = 50000
 net.core.somaxconn = 65535
-
-# TCP (server <-> internet)
 net.ipv4.tcp_rmem = 4096 131072 16777216
 net.ipv4.tcp_wmem = 4096 65536 16777216
 net.ipv4.tcp_fastopen = 3
@@ -493,18 +599,16 @@ net.ipv4.tcp_keepalive_time = 60
 net.ipv4.tcp_keepalive_intvl = 10
 net.ipv4.tcp_keepalive_probes = 6
 net.ipv4.ip_local_port_range = 10240 65535
-
 fs.file-max = 1048576
 EOF
-    sysctl -p "$SYSCTL_FILE" >/dev/null 2>&1 || true
-
+    sysctl -p "$SYSCTL_FILE" || true
     cat > "$LIMITS_FILE" << 'EOF'
 * soft nofile 1048576
 * hard nofile 1048576
 root soft nofile 1048576
 root hard nofile 1048576
 EOF
-    log_success "Tuning applied: $cc + fq, 4MB default UDP buffers"
+    echo "congestion control: $cc"
 }
 
 #============================================
@@ -512,25 +616,19 @@ EOF
 #============================================
 
 configure_sshd() {
-    log_message "${YELLOW}🔧 Configuring SSH server...${NC}"
-    # Remove the v8 block appended to sshd_config (its end marker never matched, so it duplicated)
     if grep -q "DNSTT 512B MTU Edition\|# DNSTT ULTRA" /etc/ssh/sshd_config 2>/dev/null; then
         [[ -f /etc/ssh/sshd_config.backup ]] && cp /etc/ssh/sshd_config.backup /etc/ssh/sshd_config
     fi
     [[ -f /etc/ssh/sshd_config.backup ]] || cp /etc/ssh/sshd_config /etc/ssh/sshd_config.backup
-
-    # Drop-in file: first value wins in sshd, and the Include line is at the top of sshd_config
     mkdir -p /etc/ssh/sshd_config.d
     if ! grep -qE '^[[:space:]]*Include[[:space:]]+/etc/ssh/sshd_config\.d/\*\.conf' /etc/ssh/sshd_config; then
         sed -i '1i Include /etc/ssh/sshd_config.d/*.conf' /etc/ssh/sshd_config
     fi
     cat > "$SSHD_DROPIN" << 'EOF'
-# slowdns-manager v9 (THE KING 👑)
-# Tunnel users log in with a password (cloud images often disable this)
+# slowdns-manager v9 (THE KING)
 PasswordAuthentication yes
 KbdInteractiveAuthentication yes
 AllowTcpForwarding yes
-# No reverse-DNS lookup on login (slow over a DNS tunnel)
 UseDNS no
 TCPKeepAlive yes
 ClientAliveInterval 30
@@ -540,62 +638,59 @@ MaxStartups 100:30:300
 PrintMotd no
 PrintLastLog no
 EOF
-    if sshd -t 2>/dev/null; then
-        systemctl restart ssh 2>/dev/null || systemctl restart sshd 2>/dev/null
-        log_success "SSH configured"
+    if sshd -t; then
+        systemctl restart ssh 2>/dev/null || systemctl restart sshd
     else
-        log_error "sshd config test failed — removing drop-in"
+        echo "sshd config test failed — removing drop-in"
         rm -f "$SSHD_DROPIN"
-        systemctl restart ssh 2>/dev/null || systemctl restart sshd 2>/dev/null
+        systemctl restart ssh 2>/dev/null || systemctl restart sshd
+        return 1
     fi
-    SSH_PORT=$(sshd -T 2>/dev/null | awk '$1=="port"{print $2; exit}')
-    SSH_PORT=${SSH_PORT:-22}
+}
+
+detect_ssh_port() {
+    local p
+    p=$(sshd -T 2>/dev/null | awk '$1=="port"{print $2; exit}')
+    [[ "$p" =~ ^[0-9]+$ ]] && SSH_PORT=$p || SSH_PORT=22
 }
 
 #============================================
 # PORT 53 + FIREWALL
 #============================================
 
-free_port_53() {
+prepare_port_53() {
     if systemctl is-active --quiet systemd-resolved 2>/dev/null; then
-        log_message "Stopping systemd-resolved (it holds port 53)..."
-        systemctl disable --now systemd-resolved >/dev/null 2>&1 || true
+        systemctl disable --now systemd-resolved || true
         chattr -i /etc/resolv.conf 2>/dev/null || true
         rm -f /etc/resolv.conf
         printf 'nameserver 1.1.1.1\nnameserver 8.8.8.8\n' > /etc/resolv.conf
         chattr +i /etc/resolv.conf 2>/dev/null || true
     fi
-    # Stop the old dnstt so it does not count as "port in use"
     systemctl stop dnstt 2>/dev/null || true
     sleep 1
-    if ss -Hlun 'sport = :53' 2>/dev/null | grep -q .; then
-        LISTEN_PORT=5300
-        log_message "${YELLOW}⚠ Port 53 is used by another program — using 5300 + redirect${NC}"
-    else
-        LISTEN_PORT=53
-    fi
 }
 
-ipt_ensure() { # table chain rule...  (add once, at the top)
+detect_listen_port() {
+    if ss -Hlun 'sport = :53' 2>/dev/null | grep -q .; then LISTEN_PORT=5300; else LISTEN_PORT=53; fi
+}
+
+ipt_ensure() {
     local t="$1" c="$2"; shift 2
     iptables -t "$t" -C "$c" "$@" 2>/dev/null || iptables -t "$t" -I "$c" 1 "$@"
 }
-ipt_remove_all() { # table chain rule...
-    local t="$1" c="$2"; shift 2
-    while iptables -t "$t" -C "$c" "$@" 2>/dev/null; do iptables -t "$t" -D "$c" "$@"; done
+ipt_remove_all() {
+    local t="$1" c="$2" n=0; shift 2
+    while iptables -t "$t" -C "$c" "$@" 2>/dev/null && (( n++ < 50 )); do
+        iptables -t "$t" -D "$c" "$@" || break
+    done
+    return 0
 }
 
 configure_firewall() {
-    log_message "${YELLOW}🔥 Configuring firewall...${NC}"
-
-    # Clean up v8 rules
     ipt_remove_all nat PREROUTING -p udp --dport 53 -j REDIRECT --to-ports 5300
     ipt_remove_all raw PREROUTING -p udp --dport 53 -j NOTRACK
     ipt_remove_all raw OUTPUT -p udp --sport 53 -j NOTRACK
-
     if [[ "$LISTEN_PORT" == "53" ]]; then
-        # dnstt answers port 53 itself. Skip connection tracking for DNS packets:
-        # thousands of tiny queries/sec otherwise fill the conntrack table and get dropped.
         ipt_ensure raw PREROUTING -p udp --dport 53 -j NOTRACK
         ipt_ensure raw OUTPUT -p udp --sport 53 -j NOTRACK
     else
@@ -604,16 +699,14 @@ configure_firewall() {
     fi
     ipt_ensure filter INPUT -p udp --dport 53 -j ACCEPT
     ipt_ensure filter INPUT -p tcp --dport "$SSH_PORT" -j ACCEPT
-
     if command -v ufw >/dev/null 2>&1 && ufw status 2>/dev/null | grep -q "Status: active"; then
-        ufw allow 53/udp >/dev/null 2>&1 || true
-        ufw allow "$SSH_PORT"/tcp >/dev/null 2>&1 || true
+        ufw allow 53/udp || true
+        ufw allow "$SSH_PORT"/tcp || true
     fi
-
     mkdir -p /etc/iptables
-    iptables-save > "$IPT_RULES" 2>/dev/null || true
+    iptables-save > "$IPT_RULES"
     if command -v netfilter-persistent >/dev/null 2>&1; then
-        netfilter-persistent save >/dev/null 2>&1 || true
+        netfilter-persistent save || true
     else
         cat > "$IPT_RESTORE_UNIT" << EOF
 [Unit]
@@ -631,27 +724,22 @@ RemainAfterExit=yes
 WantedBy=multi-user.target
 EOF
         systemctl daemon-reload
-        systemctl enable slowdns-iptables >/dev/null 2>&1 || true
+        systemctl enable slowdns-iptables || true
     fi
-    systemctl disable iptables-restore-dnstt >/dev/null 2>&1 || true
+    systemctl disable iptables-restore-dnstt 2>/dev/null || true
     rm -f /etc/systemd/system/iptables-restore-dnstt.service
-    log_success "Firewall ready (UDP $LISTEN_PORT$([[ $LISTEN_PORT == 53 ]] && echo ', no conntrack'), SSH $SSH_PORT)"
 }
 
 #============================================
 # DNSTT SERVICE
 #============================================
 
-tunnel_target_port() {
-    if [[ "$MODE" == "vless" ]]; then echo "$XRAY_PORT"; else echo "$SSH_PORT"; fi
-}
+tunnel_target_port() { if [[ "$MODE" == "vless" ]]; then echo "$XRAY_PORT"; else echo "$SSH_PORT"; fi; }
 
 write_dnstt_service() {
-    local target
-    target=$(tunnel_target_port)
     cat > /etc/systemd/system/dnstt.service << EOF
 [Unit]
-Description=DNSTT SlowDNS server - $(mode_label) (slowdns-manager v$VERSION, THE KING)
+Description=SlowDNS dnstt server - $(mode_label) mode (slowdns-manager v$VERSION)
 After=network-online.target
 Wants=network-online.target
 
@@ -660,7 +748,7 @@ Type=simple
 WorkingDirectory=$INSTALL_DIR
 Environment=DNSTT_KCP_WINDOW=$KCP_WINDOW
 Environment=GOGC=200
-ExecStart=$DNSTT_SERVER -udp :$LISTEN_PORT -privkey-file $INSTALL_DIR/server.key -mtu $MTU $TUNNEL_DOMAIN 127.0.0.1:$target
+ExecStart=$DNSTT_SERVER -udp :$LISTEN_PORT -privkey-file $INSTALL_DIR/server.key -mtu $MTU $TUNNEL_DOMAIN 127.0.0.1:$(tunnel_target_port)
 Nice=-5
 LimitNOFILE=1048576
 Restart=always
@@ -691,20 +779,18 @@ restart_tunnel() {
     systemctl restart dnstt
     sleep 2
     if systemctl is-active --quiet dnstt; then
-        log_success "dnstt running → $(mode_label) on 127.0.0.1:$(tunnel_target_port)"
+        ui_ok "Tunnel running  ${GRY}(${NC}$(mode_label)${GRY} · MTU ${NC}$MTU${GRY} · KCP ${NC}$KCP_WINDOW${GRY})${NC}"
         return 0
     fi
-    log_error "dnstt failed to start:"
-    tail -n 15 "$LOG_DIR/dnstt-server.log" 2>/dev/null
+    ui_err "dnstt failed to start — last log lines:"
+    tail -n 10 "$LOG_DIR/dnstt-server.log" 2>/dev/null | sed 's/^/      /'
     return 1
 }
 
 install_cron() {
-    local self
-    self=$(readlink -f "$0")
     cat > "$CRON_FILE" << EOF
 # slowdns-manager: remove expired users every hour
-17 * * * * root /bin/bash $self --cron-expire >/dev/null 2>&1
+17 * * * * root /bin/bash $(readlink -f "$0") --cron-expire >/dev/null 2>&1
 EOF
     chmod 644 "$CRON_FILE"
 }
@@ -713,82 +799,95 @@ EOF
 # INSTALL
 #============================================
 
-ask_domains() {
-    echo ""
-    echo -e "${CYAN}━━━━━━━━━━━━━━━━━━ DOMAINS ━━━━━━━━━━━━━━━━━━${NC}"
-    echo -e "${WHITE}You need 2 DNS records at your domain provider:${NC}"
-    echo -e "  A  record:  ${YELLOW}ns.yourdomain.com${NC} → this server's IP"
-    echo -e "  NS record:  ${YELLOW}t.yourdomain.com${NC}  → ns.yourdomain.com"
-    echo ""
-    local d
-    read -rp "Nameserver (A record) [${NS_DOMAIN:-ns.yourdomain.com}]: " d
-    NS_DOMAIN=${d:-$NS_DOMAIN}
-    read -rp "Tunnel domain (NS record) [${TUNNEL_DOMAIN:-t.<your domain>}]: " d
-    TUNNEL_DOMAIN=${d:-$TUNNEL_DOMAIN}
-    if [[ -z "$TUNNEL_DOMAIN" && -n "$NS_DOMAIN" ]]; then
-        TUNNEL_DOMAIN="t.$(echo "$NS_DOMAIN" | awk -F. '{print $(NF-1)"."$NF}')"
-    fi
-    TUNNEL_DOMAIN=$(echo "$TUNNEL_DOMAIN" | tr 'A-Z' 'a-z' | sed 's/\.\.*/./g; s/\.$//')
-    NS_DOMAIN=$(echo "$NS_DOMAIN" | tr 'A-Z' 'a-z' | sed 's/\.\.*/./g; s/\.$//')
-    if [[ -z "$TUNNEL_DOMAIN" || "$TUNNEL_DOMAIN" != *.* ]]; then
-        log_error "A tunnel domain is required (example: t.yourdomain.com)"
-        return 1
-    fi
-}
-
-ask_mode() {
-    echo ""
-    echo -e "${CYAN}━━━━━━━━━━━━━━━━ TUNNEL MODE ━━━━━━━━━━━━━━━━${NC}"
-    echo -e "  ${GREEN}1)${NC} V2Ray (VLESS + WebSocket) ${GREEN}⭐ recommended / faster${NC}"
-    echo -e "  ${CYAN}2)${NC} SSH"
-    local c
-    read -rp "Choice [1-2, default=1]: " c
-    if [[ "$c" == "2" ]]; then MODE="ssh"; else MODE="vless"; fi
-}
-
 setup_all() {
-    show_banner
-    title_box "INSTALL / REINSTALL  —  v$VERSION"
+    ui_header
+    ui_title "INSTALL / REINSTALL"
     load_settings
 
-    install_dependencies || { press_enter; return 1; }
-    install_golang       || { press_enter; return 1; }
-    build_dnstt          || { press_enter; return 1; }
-    install_xray         || log_message "${YELLOW}⚠ Xray missing — only SSH mode will work${NC}"
+    # ---- 1. Questions first, then everything runs by itself ----
+    ui_section "DNS RECORDS  (add these at your domain provider)"
+    printf '   %sA %s   ns.yourdomain.com  →  this server IP\n' "$GOLD" "$NC"
+    printf '   %sNS%s   t.yourdomain.com   →  ns.yourdomain.com\n\n' "$GOLD" "$NC"
 
-    ask_domains || { press_enter; return 1; }
-    ask_mode
-    [[ "$MODE" == "vless" && ! -x "$XRAY_BIN" ]] && { MODE="ssh"; log_message "${YELLOW}Switched to SSH mode (Xray not installed)${NC}"; }
+    ui_ask "Nameserver domain (A record)" "${NS_DOMAIN:-}"
+    NS_DOMAIN=$(echo "$REPLY" | tr 'A-Z' 'a-z' | sed 's/\.\.*/./g; s/\.$//; s/ //g')
+    local def_t="$TUNNEL_DOMAIN"
+    [[ -z "$def_t" && -n "$NS_DOMAIN" ]] && def_t="t.$(echo "$NS_DOMAIN" | awk -F. '{print $(NF-1)"."$NF}')"
+    ui_ask "Tunnel domain (NS record)" "$def_t"
+    TUNNEL_DOMAIN=$(echo "$REPLY" | tr 'A-Z' 'a-z' | sed 's/\.\.*/./g; s/\.$//; s/ //g')
+    if ! valid_domain "$TUNNEL_DOMAIN"; then
+        ui_err "Tunnel domain looks wrong: '$TUNNEL_DOMAIN' (example: t.yourdomain.com)"
+        ui_pause; return 1
+    fi
+
+    ui_section "TUNNEL MODE"
+    ui_item 1 "V2Ray (VLESS + WebSocket)" "recommended · faster" "$GRN"
+    ui_item 2 "SSH" "classic SlowDNS SSH"
+    echo ""
+    ui_ask "Choose mode" "1"
+    if [[ "$REPLY" == "2" ]]; then MODE="ssh"; else MODE="vless"; fi
+
+    local keep="no"
+    if [[ -s "$INSTALL_DIR/server.key" && -s "$INSTALL_DIR/server.pub" ]]; then
+        echo ""
+        ui_info "Existing tunnel keys found — keeping them keeps old client configs working."
+        ui_confirm "Keep existing keys?" Y && keep="yes"
+    fi
 
     MTU=${MTU:-512}
     KCP_WINDOW=${KCP_WINDOW:-512}
-    if [[ -z "$WS_PATH" || "$WS_PATH" == "/slowdns" ]]; then
-        WS_PATH="/$(tr -dc 'a-z0-9' < /dev/urandom | head -c 8)/vless"
-    fi
+    CLIENT_DNS=${CLIENT_DNS:-169.255.187.58}
+    [[ -n "$WS_PATH" ]] || WS_PATH="/$(tr -dc 'a-z0-9' < /dev/urandom | head -c 8)/vless"
 
-    generate_keys || { press_enter; return 1; }
-    apply_system_tuning
-    configure_sshd
-    free_port_53
-    configure_firewall
+    echo ""
+    ui_card_top "SUMMARY"
+    ui_card_row "Tunnel domain" "$TUNNEL_DOMAIN"
+    ui_card_row "Mode" "$(mode_label)"
+    ui_card_row "MTU / KCP" "$MTU / $KCP_WINDOW"
+    ui_card_row "Keys" "$([[ $keep == yes ]] && echo "keep existing" || echo "generate new")"
+    ui_card_bottom
+    echo ""
+    ui_confirm "Start installation?" Y || return 0
+
+    # ---- 2. Install ----
+    ui_section "INSTALLING  ${GRY}(details: $STEP_LOG)${NC}"
+    echo ""
+    run_step "System packages"            install_dependencies || { ui_pause; return 1; }
+    run_step "Go toolchain"               install_golang       || { ui_pause; return 1; }
+    run_step "Build dnstt (KCP patch)"    build_dnstt          || { ui_pause; return 1; }
+    if ! run_step "Xray core (V2Ray)"     install_xray; then
+        [[ "$MODE" == "vless" ]] && { MODE="ssh"; ui_warn "Xray unavailable — switched to SSH mode"; }
+    fi
+    run_step "Tunnel keys"                generate_keys "$keep" || { ui_pause; return 1; }
+    run_step "Network tuning"             apply_system_tuning
+    run_step "SSH server"                 configure_sshd
+    detect_ssh_port
+    run_step "Free port 53"               prepare_port_53
+    detect_listen_port
+    run_step "Firewall (UDP $LISTEN_PORT, SSH $SSH_PORT)" configure_firewall
+    SERVER_IP=$(detect_public_ip)
     save_settings
     install_cron
+    echo ""
+    restart_tunnel || { ui_pause; return 1; }
+    [[ "$LISTEN_PORT" != "53" ]] && ui_warn "Port 53 was busy — using $LISTEN_PORT with redirect"
+    [[ -f "$KCP_PATCH_FLAG" ]] || ui_warn "Stock dnstt build — KCP window setting is not active"
 
     echo ""
-    if ! restart_tunnel; then press_enter; return 1; fi
-
+    printf '  %s━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━%s\n' "$GRN" "$NC"
+    printf '  %s✔  INSTALLATION COMPLETE%s\n' "$GRN$BOLD" "$NC"
+    printf '  %s━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━%s\n' "$GRN" "$NC"
+    ui_card_top "SERVER"
+    ui_card_row "Server IP" "$SERVER_IP"
+    ui_card_row "A record" "${NS_DOMAIN:-ns.yourdomain.com} → $SERVER_IP"
+    ui_card_row "NS record" "$TUNNEL_DOMAIN → ${NS_DOMAIN:-ns.yourdomain.com}"
+    ui_card_row "Public key" "$(cat "$INSTALL_DIR/server.pub")"
+    ui_card_bottom
     echo ""
-    echo -e "${GREEN}╔═══════════════════════════════════════════════════════╗${NC}"
-    echo -e "${GREEN}║               ✅ INSTALLATION COMPLETE ✅              ║${NC}"
-    echo -e "${GREEN}╚═══════════════════════════════════════════════════════╝${NC}"
-    echo ""
-    echo -e "Mode: ${CYAN}$(mode_label)${NC}  |  MTU: ${CYAN}$MTU${NC}  |  KCP window: ${CYAN}$KCP_WINDOW${NC}$([[ -f $KCP_PATCH_FLAG ]] || echo " ${YELLOW}(stock build, not active)${NC}")"
-    echo ""
-    read -rp "Create the first user now? [Y/n]: " c
-    if [[ ! "$c" =~ ^[Nn]$ ]]; then
+    if ui_confirm "Create the first user now?" Y; then
         if [[ "$MODE" == "vless" ]]; then add_vless_user; else add_ssh_user; fi
     else
-        show_server_info
+        ui_pause
     fi
 }
 
@@ -797,12 +896,18 @@ setup_all() {
 #============================================
 
 ask_days() {
-    local c
-    echo -e "${YELLOW}Validity:${NC}  1) 1 day  2) 7 days  3) 30 days ⭐  4) 90 days  5) 365 days  6) custom"
-    read -rp "Choice [default=3]: " c
-    case ${c:-3} in
+    ui_section "VALIDITY"
+    ui_item 1 "1 day"
+    ui_item 2 "7 days"
+    ui_item 3 "30 days" "default"
+    ui_item 4 "90 days"
+    ui_item 5 "365 days"
+    ui_item 6 "Custom"
+    echo ""
+    ui_ask "Choose" "3"
+    case $REPLY in
         1) DAYS=1 ;; 2) DAYS=7 ;; 3) DAYS=30 ;; 4) DAYS=90 ;; 5) DAYS=365 ;;
-        6) read -rp "Days: " DAYS; [[ "$DAYS" =~ ^[0-9]+$ && "$DAYS" -ge 1 ]] || DAYS=30 ;;
+        6) ui_ask "Number of days" "30"; [[ "$REPLY" =~ ^[0-9]+$ && "$REPLY" -ge 1 && "$REPLY" -le 3650 ]] && DAYS=$REPLY || DAYS=30 ;;
         *) DAYS=30 ;;
     esac
 }
@@ -810,95 +915,105 @@ ask_days() {
 user_exists_db() { awk -F'|' -v n="$1" '$2==n {f=1} END {exit !f}' "$USER_DB"; }
 
 add_ssh_user() {
-    show_banner
-    title_box "ADD SSH USER"
-    local username password exp
-    read -rp "Username: " username
-    if ! valid_name "$username"; then log_error "Use 2-32 letters, numbers, _ . -"; press_enter; return; fi
-    if id "$username" >/dev/null 2>&1 || user_exists_db "$username"; then log_error "User already exists"; press_enter; return; fi
-    read -rp "Password: " password
-    [[ -z "$password" || "$password" == *"|"* ]] && { log_error "Password required (no | character)"; press_enter; return; }
+    ui_header
+    ui_title "ADD SSH USER"
+    ui_ask "Username"
+    local username="$REPLY" password exp
+    if ! valid_name "$username"; then ui_err "Use 2–32 letters, numbers, _ . -"; ui_pause; return; fi
+    if id "$username" >/dev/null 2>&1 || user_exists_db "$username"; then ui_err "User already exists"; ui_pause; return; fi
+    ui_ask "Password"
+    password="$REPLY"
+    if [[ ${#password} -lt 4 || "$password" == *"|"* || "$password" == *:* ]]; then
+        ui_err "Password must be 4+ characters, without | or :"; ui_pause; return
+    fi
     ask_days
     exp=$(date -d "+$DAYS days" +%F)
-    # Tunnel-only account: no home directory, no shell
-    useradd -M -s /bin/false "$username" 2>/dev/null || { log_error "useradd failed"; press_enter; return; }
+    if ! useradd -M -s /bin/false "$username" 2>/dev/null; then ui_err "Could not create Linux user"; ui_pause; return; fi
     echo "$username:$password" | chpasswd
     chage -E "$exp" "$username"
     echo "ssh|$username|$password|$exp|$(date +%F)" >> "$USER_DB"
-    log_success "SSH user created"
+    echo ""
+    ui_ok "SSH user ${WHT}$username${NC} created (valid $DAYS day$( (( DAYS == 1 )) || echo s))"
+    [[ "$MODE" != "ssh" ]] && ui_warn "Tunnel is in V2Ray mode — switch to SSH mode for this user to work."
     print_user_config "$username"
-    press_enter
+    ui_pause
 }
 
 add_vless_user() {
-    show_banner
-    title_box "ADD V2RAY (VLESS) USER"
-    [[ -x "$XRAY_BIN" ]] || { log_error "Xray is not installed. Run Install first."; press_enter; return; }
-    local name uuid exp
-    read -rp "Name (label for this user): " name
-    if ! valid_name "$name"; then log_error "Use 2-32 letters, numbers, _ . -"; press_enter; return; fi
-    if user_exists_db "$name"; then log_error "Name already used"; press_enter; return; fi
+    ui_header
+    ui_title "ADD V2RAY (VLESS) USER"
+    if [[ ! -x "$XRAY_BIN" ]]; then ui_err "Xray is not installed. Run Install first."; ui_pause; return; fi
+    ui_ask "Name (a label for this user)"
+    local name="$REPLY" uuid exp
+    if ! valid_name "$name"; then ui_err "Use 2–32 letters, numbers, _ . -"; ui_pause; return; fi
+    if user_exists_db "$name"; then ui_err "That name is already used"; ui_pause; return; fi
     uuid=$(new_uuid)
     ask_days
     exp=$(date -d "+$DAYS days" +%F)
     echo "vless|$name|$uuid|$exp|$(date +%F)" >> "$USER_DB"
-    apply_xray_config
-    log_success "V2Ray user created"
-    [[ "$MODE" != "vless" ]] && echo -e "${YELLOW}Note: tunnel is in SSH mode. Switch to V2Ray mode for this user to work.${NC}"
+    echo ""
+    if apply_xray_config; then
+        ui_ok "V2Ray user ${WHT}$name${NC} created (valid $DAYS day$( (( DAYS == 1 )) || echo s))"
+    else
+        ui_err "User saved, but Xray did not accept the config — check Logs"
+    fi
+    [[ "$MODE" != "vless" ]] && ui_warn "Tunnel is in SSH mode — switch to V2Ray mode for this user to work."
     print_user_config "$name"
-    press_enter
+    ui_pause
 }
 
 list_users() {
-    show_banner
-    title_box "USERS"
-    if [[ ! -s "$USER_DB" ]]; then echo -e "${YELLOW}No users yet${NC}"; press_enter; return; fi
+    ui_header
+    ui_title "USERS"
+    if [[ ! -s "$USER_DB" ]]; then ui_info "No users yet"; ui_pause; return; fi
     local now total=0 active=0
     now=$(date +%s)
-    printf "${WHITE}%-6s %-16s %-11s %-6s %s${NC}\n" "TYPE" "NAME" "EXPIRES" "DAYS" "STATUS"
-    echo -e "${DIM}──────────────────────────────────────────────────────${NC}"
+    printf '   %s%-6s  %-18s  %-10s  %5s  %s%s\n' "$GRY" "TYPE" "NAME" "EXPIRES" "DAYS" "STATUS" "$NC"
+    ui_rule 58
     while IFS='|' read -r type name _ exp _; do
         [[ -z "$name" ]] && continue
         total=$((total + 1))
-        local e left st
+        local e left st tcol
         e=$(date -d "$exp" +%s 2>/dev/null || echo 0)
-        left=$(( (e - now) / 86400 ))
-        if (( e <= now )); then st="${RED}● EXPIRED${NC}"; left=0
-        elif (( left <= 3 )); then st="${YELLOW}● ENDING${NC}"; active=$((active + 1))
-        else st="${GREEN}● ACTIVE${NC}"; active=$((active + 1)); fi
-        printf "%-6s %-16s %-11s %-6s " "$type" "$name" "$exp" "$left"
-        echo -e "$st"
+        left=$(( (e - now + 86399) / 86400 ))
+        if (( e <= now )); then st="${RED}● expired${NC}"; left=0
+        elif (( left <= 3 )); then st="${YEL}● ending${NC}"; active=$((active + 1))
+        else st="${GRN}● active${NC}"; active=$((active + 1)); fi
+        [[ "$type" == "vless" ]] && tcol="$C2" || tcol="$C3"
+        printf '   %s%-6s%s  %s%-18s%s  %-10s  %5s  %s\n' "$tcol" "$type" "$NC" "$WHT" "$name" "$NC" "$exp" "$left" "$st"
     done < "$USER_DB"
-    echo ""
-    echo -e "Total: ${WHITE}$total${NC}   Active: ${GREEN}$active${NC}   Expired: ${RED}$((total - active))${NC}"
-    press_enter
+    ui_rule 58
+    printf '   %sTotal%s %s   %sActive%s %s%s%s   %sExpired%s %s%s%s\n' \
+        "$GRY" "$NC" "$total" "$GRY" "$NC" "$GRN" "$active" "$NC" "$GRY" "$NC" "$RED" "$((total - active))" "$NC"
+    ui_pause
 }
 
 renew_user() {
-    show_banner
-    title_box "RENEW USER"
-    local name type exp
-    read -rp "Name: " name
-    user_exists_db "$name" || { log_error "Not found"; press_enter; return; }
+    ui_header
+    ui_title "RENEW USER"
+    ui_ask "Name"
+    local name="$REPLY" type exp
+    user_exists_db "$name" || { ui_err "User not found"; ui_pause; return; }
     type=$(awk -F'|' -v n="$name" '$2==n {print $1; exit}' "$USER_DB")
     ask_days
     exp=$(date -d "+$DAYS days" +%F)
     awk -F'|' -v OFS='|' -v n="$name" -v e="$exp" '$2==n {$4=e} {print}' "$USER_DB" > "$USER_DB.tmp" && mv "$USER_DB.tmp" "$USER_DB"
     chmod 600 "$USER_DB"
-    if [[ "$type" == "ssh" ]]; then chage -E "$exp" "$name" 2>/dev/null; usermod -U "$name" 2>/dev/null; else apply_xray_config; fi
-    log_success "$name renewed until $exp"
-    press_enter
+    if [[ "$type" == "ssh" ]]; then chage -E "$exp" "$name" 2>/dev/null; usermod -U "$name" 2>/dev/null || true
+    else apply_xray_config; fi
+    echo ""
+    ui_ok "$name renewed until ${WHT}$exp${NC}"
+    ui_pause
 }
 
 delete_user() {
-    show_banner
-    title_box "DELETE USER"
-    local name type confirm
-    read -rp "Name: " name
-    user_exists_db "$name" || { log_error "Not found"; press_enter; return; }
+    ui_header
+    ui_title "DELETE USER"
+    ui_ask "Name"
+    local name="$REPLY" type
+    user_exists_db "$name" || { ui_err "User not found"; ui_pause; return; }
     type=$(awk -F'|' -v n="$name" '$2==n {print $1; exit}' "$USER_DB")
-    read -rp "Type 'yes' to delete $type user $name: " confirm
-    [[ "$confirm" == "yes" ]] || { echo "Cancelled"; press_enter; return; }
+    ui_confirm "Delete $type user '$name'?" N || { ui_info "Cancelled"; ui_pause; return; }
     awk -F'|' -v n="$name" '$2!=n' "$USER_DB" > "$USER_DB.tmp" && mv "$USER_DB.tmp" "$USER_DB"
     chmod 600 "$USER_DB"
     if [[ "$type" == "ssh" ]]; then
@@ -907,54 +1022,57 @@ delete_user() {
     else
         apply_xray_config
     fi
-    log_success "$name deleted"
-    press_enter
+    ui_ok "$name deleted"
+    ui_pause
 }
 
 show_user() {
-    show_banner
-    title_box "USER CONFIG"
-    local name
-    read -rp "Name: " name
-    user_exists_db "$name" || { log_error "Not found"; press_enter; return; }
-    print_user_config "$name"
-    press_enter
+    ui_header
+    ui_title "USER CONFIG"
+    ui_ask "Name"
+    user_exists_db "$REPLY" || { ui_err "User not found"; ui_pause; return; }
+    print_user_config "$REPLY"
+    ui_pause
 }
 
 urlencode() { jq -rn --arg s "$1" '$s|@uri'; }
 
 print_user_config() {
-    local name="$1" type secret exp ip pub
+    local name="$1" type secret exp pub
     IFS='|' read -r type _ secret exp _ < <(awk -F'|' -v n="$name" '$2==n {print; exit}' "$USER_DB")
-    ip=$(public_ip)
     pub=$(cat "$INSTALL_DIR/server.pub" 2>/dev/null)
-    echo ""
-    echo -e "${CYAN}━━━━━━━━━━━━━━━ CLIENT SETTINGS: $name ━━━━━━━━━━━━━━━${NC}"
-    echo -e "Expires:          ${YELLOW}$exp${NC}"
-    echo -e "SlowDNS NS:       ${GREEN}$TUNNEL_DOMAIN${NC}"
-    echo -e "SlowDNS pubkey:   ${GREEN}$pub${NC}"
-    echo -e "DNS resolver:     ${GREEN}your carrier's DNS${NC}, or udp://1.1.1.1 / udp://8.8.8.8"
-    echo -e "MTU:              ${GREEN}$MTU${NC}     KCP window: ${GREEN}$KCP_WINDOW${NC} (set the same in the app if it asks)"
+    [[ -n "$SERVER_IP" ]] || SERVER_IP=$(detect_public_ip)
+
+    ui_card_top "HTTP CUSTOM SETTINGS · $name"
+    ui_card_text "${C1}SlowDNS${NC}"
+    ui_card_row "DNS" "udp://$CLIENT_DNS:53"
+    ui_card_row "NS" "$TUNNEL_DOMAIN"
+    ui_card_row "Public key" "$pub"
+    ui_card_row "KCP window" "$KCP_WINDOW"
+    ui_card_text ""
     if [[ "$type" == "vless" ]]; then
-        local link
-        link="vless://${secret}@127.0.0.1:443?encryption=none&security=none&type=ws&host=${TUNNEL_DOMAIN}&path=$(urlencode "$WS_PATH")#$(urlencode "$name")"
-        echo -e "Protocol:         ${GREEN}V2Ray → VLESS, transport WebSocket, TLS off${NC}"
-        echo -e "UUID:             ${GREEN}$secret${NC}"
-        echo -e "WS path:          ${GREEN}$WS_PATH${NC}"
-        echo -e "Address / port:   ${GREEN}127.0.0.1 : 443${NC} (traffic goes through SlowDNS, not to this address)"
-        echo ""
-        echo -e "${WHITE}VLESS link (import into HTTP Custom → V2Ray, then enable SlowDNS):${NC}"
-        echo -e "${YELLOW}$link${NC}"
+        ui_card_text "${C2}V2Ray (VLESS)${NC}"
+        ui_card_row "UUID" "$secret"
+        ui_card_row "Transport" "WebSocket   (TLS off)"
+        ui_card_row "Path" "$WS_PATH"
+        ui_card_row "Address:port" "127.0.0.1:443   (any — traffic goes via SlowDNS)"
     else
-        echo -e "Protocol:         ${GREEN}SSH${NC}"
-        echo -e "SSH account:      ${GREEN}$ip:$SSH_PORT@$name:$secret${NC}"
+        ui_card_text "${C3}SSH${NC}"
+        ui_card_row "SSH account" "$SERVER_IP:$SSH_PORT@$name:$secret"
     fi
-    echo -e "${CYAN}━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━${NC}"
+    ui_card_row "Expires" "$exp"
+    ui_card_bottom
+    if [[ "$type" == "vless" ]]; then
+        echo ""
+        printf '  %sVLESS link — copy into HTTP Custom (V2Ray → import from clipboard):%s\n' "$GRY" "$NC"
+        printf '  %svless://%s@127.0.0.1:443?encryption=none&security=none&type=ws&host=%s&path=%s#%s%s\n' \
+            "$YEL" "$secret" "$TUNNEL_DOMAIN" "$(urlencode "$WS_PATH")" "$(urlencode "$name")" "$NC"
+    fi
 }
 
 cron_expire() {
     load_settings
-    [[ -f "$USER_DB" ]] || exit 0
+    [[ -f "$USER_DB" ]] || return 0
     local today
     today=$(date +%F)
     while IFS='|' read -r type name _ exp _; do
@@ -962,7 +1080,7 @@ cron_expire() {
             pkill -KILL -u "$name" 2>/dev/null || true
         fi
     done < "$USER_DB"
-    apply_xray_config
+    apply_xray_config >/dev/null 2>&1 || true
 }
 
 #============================================
@@ -970,62 +1088,104 @@ cron_expire() {
 #============================================
 
 switch_mode() {
-    show_banner
-    title_box "TUNNEL MODE  (now: $(mode_label))"
-    is_installed || { log_error "Install first"; press_enter; return; }
-    local old="$MODE"
-    ask_mode
+    ui_header
+    ui_title "TUNNEL MODE   ${GRY}now: ${NC}$(mode_label)"
+    is_installed || { ui_err "Install first"; ui_pause; return; }
+    ui_item 1 "V2Ray (VLESS + WebSocket)" "recommended" "$GRN"
+    ui_item 2 "SSH"
+    echo ""
+    ui_ask "Choose mode (Enter = cancel)"
+    case $REPLY in
+        1) MODE="vless" ;;
+        2) MODE="ssh" ;;
+        *) return ;;
+    esac
     if [[ "$MODE" == "vless" && ! -x "$XRAY_BIN" ]]; then
-        install_xray || { MODE="$old"; press_enter; return; }
+        run_step "Xray core (V2Ray)" install_xray || { MODE="ssh"; ui_pause; return; }
     fi
     save_settings
+    echo ""
     restart_tunnel
-    echo -e "${YELLOW}Clients must use matching $(mode_label) settings.${NC}"
-    press_enter
+    ui_info "Clients must now use $(mode_label) settings."
+    ui_pause
 }
 
 change_mtu() {
-    show_banner
-    title_box "MTU  (now: $MTU)"
-    echo -e "${WHITE}dnstt-server -mtu = biggest DNS answer the server sends.${NC}"
-    echo -e "${WHITE}Your carrier only passes ~512, so stay at 512 unless a test proves bigger works.${NC}"
+    ui_header
+    ui_title "MTU   ${GRY}now: ${NC}$MTU"
+    ui_info "Biggest DNS answer the server sends. Your carrier passes ~512 — keep 512"
+    ui_info "unless a test proves a bigger value works on your SIM."
     echo ""
-    echo -e "  1) 256   2) 384   3) 512 ⭐   4) 768   5) 1024   6) 1232   7) custom"
-    local c
-    read -rp "Choice: " c
-    case $c in
+    ui_item 1 "256"
+    ui_item 2 "384"
+    ui_item 3 "512" "recommended" "$GRN"
+    ui_item 4 "768"
+    ui_item 5 "1024"
+    ui_item 6 "1232"
+    ui_item 7 "Custom"
+    echo ""
+    ui_ask "Choose (Enter = cancel)"
+    case $REPLY in
         1) MTU=256 ;; 2) MTU=384 ;; 3) MTU=512 ;; 4) MTU=768 ;; 5) MTU=1024 ;; 6) MTU=1232 ;;
-        7) read -rp "MTU (128-4096): " c; [[ "$c" =~ ^[0-9]+$ && "$c" -ge 128 && "$c" -le 4096 ]] && MTU=$c || { log_error "Invalid"; press_enter; return; } ;;
+        7) ui_ask "MTU (128–4096)"
+           if [[ "$REPLY" =~ ^[0-9]+$ && "$REPLY" -ge 128 && "$REPLY" -le 4096 ]]; then MTU=$REPLY
+           else ui_err "Invalid value"; ui_pause; return; fi ;;
         *) return ;;
     esac
     save_settings
+    echo ""
     restart_tunnel
-    press_enter
+    ui_pause
 }
 
 change_kcp_window() {
-    show_banner
-    title_box "KCP WINDOW  (now: $KCP_WINDOW)"
+    ui_header
+    ui_title "KCP WINDOW   ${GRY}now: ${NC}$KCP_WINDOW"
     if [[ ! -f "$KCP_PATCH_FLAG" ]]; then
-        echo -e "${RED}This dnstt build is the stock version — the window cannot be changed.${NC}"
-        echo -e "${YELLOW}Run Install again to rebuild with the patch.${NC}"
-        press_enter; return
+        ui_err "This dnstt is a stock build — the window cannot be changed."
+        ui_info "Run Install again to rebuild with the patch."
+        ui_pause; return
     fi
-    echo -e "${WHITE}How many packets can be 'in flight' before waiting for replies.${NC}"
-    echo -e "${WHITE}Bigger = faster on slow DNS paths, until the carrier starts dropping.${NC}"
-    echo -e "${WHITE}Test each value with the speed test and keep the best one.${NC}"
+    ui_info "Packets 'in flight' before waiting for replies. Bigger = faster on slow"
+    ui_info "DNS paths, until the carrier starts dropping. Test each with Live speed."
     echo ""
-    echo -e "  1) 128   2) 256   3) 512 ⭐   4) 1024   5) 2048   6) custom"
-    local c
-    read -rp "Choice: " c
-    case $c in
+    ui_item 1 "128"
+    ui_item 2 "256"
+    ui_item 3 "512" "recommended start" "$GRN"
+    ui_item 4 "1024"
+    ui_item 5 "2048"
+    ui_item 6 "Custom"
+    echo ""
+    ui_ask "Choose (Enter = cancel)"
+    case $REPLY in
         1) KCP_WINDOW=128 ;; 2) KCP_WINDOW=256 ;; 3) KCP_WINDOW=512 ;; 4) KCP_WINDOW=1024 ;; 5) KCP_WINDOW=2048 ;;
-        6) read -rp "Window (32-8192): " c; [[ "$c" =~ ^[0-9]+$ && "$c" -ge 32 && "$c" -le 8192 ]] && KCP_WINDOW=$c || { log_error "Invalid"; press_enter; return; } ;;
+        6) ui_ask "Window (32–8192)"
+           if [[ "$REPLY" =~ ^[0-9]+$ && "$REPLY" -ge 32 && "$REPLY" -le 8192 ]]; then KCP_WINDOW=$REPLY
+           else ui_err "Invalid value"; ui_pause; return; fi ;;
         *) return ;;
     esac
     save_settings
+    echo ""
     restart_tunnel
-    press_enter
+    ui_info "Set the same KCP window in HTTP Custom if your version has the field."
+    ui_pause
+}
+
+change_client_dns() {
+    ui_header
+    ui_title "CLIENT DNS RESOLVER   ${GRY}now: ${NC}$CLIENT_DNS"
+    ui_info "The DNS server your phone uses for SlowDNS (shown in user configs)."
+    ui_info "Usually your carrier's DNS, e.g. 169.255.187.58"
+    echo ""
+    ui_ask "Resolver IP (Enter = keep)" "$CLIENT_DNS"
+    if [[ "$REPLY" =~ ^[0-9]{1,3}(\.[0-9]{1,3}){3}$ ]] && awk -F. '{for (i = 1; i <= 4; i++) if ($i > 255) exit 1}' <<< "$REPLY"; then
+        CLIENT_DNS="$REPLY"
+        save_settings
+        ui_ok "Client DNS set to $CLIENT_DNS"
+    else
+        ui_err "Not a valid IPv4 address"
+    fi
+    ui_pause
 }
 
 #============================================
@@ -1033,153 +1193,183 @@ change_kcp_window() {
 #============================================
 
 show_server_info() {
-    show_banner
-    title_box "SERVER INFO"
-    is_installed || { log_error "Not installed yet"; press_enter; return; }
-    local ip
-    ip=$(public_ip)
-    echo -e "Server IP:       ${YELLOW}$ip${NC}"
-    echo -e "Mode:            ${CYAN}$(mode_label)${NC}"
-    echo -e "NS domain:       ${YELLOW}$NS_DOMAIN${NC}"
-    echo -e "Tunnel domain:   ${YELLOW}$TUNNEL_DOMAIN${NC}"
-    echo -e "Public key:      ${GREEN}$(cat "$INSTALL_DIR/server.pub")${NC}"
-    echo -e "Listening:       ${CYAN}UDP $LISTEN_PORT${NC}"
-    echo -e "MTU / KCP:       ${CYAN}$MTU / $KCP_WINDOW${NC}$([[ -f $KCP_PATCH_FLAG ]] || echo " ${YELLOW}(stock build)${NC}")"
-    [[ "$MODE" == "vless" ]] && echo -e "VLESS WS path:   ${CYAN}$WS_PATH${NC}  (Xray on 127.0.0.1:$XRAY_PORT)"
+    ui_header
+    ui_title "SERVER INFO"
+    is_installed || { ui_err "Not installed yet"; ui_pause; return; }
+    SERVER_IP=$(detect_public_ip)
+    save_settings
+    ui_card_top "SERVER"
+    ui_card_row "Server IP" "$SERVER_IP"
+    ui_card_row "Mode" "$(mode_label)"
+    ui_card_row "NS domain" "${NS_DOMAIN:-—}"
+    ui_card_row "Tunnel domain" "$TUNNEL_DOMAIN"
+    ui_card_row "Public key" "$(cat "$INSTALL_DIR/server.pub")"
+    ui_card_row "Listening" "UDP $LISTEN_PORT$([[ $LISTEN_PORT == 53 ]] && echo '  (no conntrack)')"
+    ui_card_row "MTU / KCP" "$MTU / $KCP_WINDOW$(kcp_note)"
+    [[ "$MODE" == "vless" ]] && ui_card_row "VLESS path" "$WS_PATH  (Xray 127.0.0.1:$XRAY_PORT)"
+    ui_card_row "Client DNS" "udp://$CLIENT_DNS:53"
+    ui_card_bottom
+    ui_card_top "DNS RECORDS"
+    ui_card_row "A" "${NS_DOMAIN:-ns.yourdomain.com}  →  $SERVER_IP"
+    ui_card_row "NS" "$TUNNEL_DOMAIN  →  ${NS_DOMAIN:-ns.yourdomain.com}"
+    ui_card_bottom
     echo ""
-    echo -e "${YELLOW}DNS records:${NC}"
-    echo -e "  A   ${NS_DOMAIN:-ns.yourdomain.com}  →  $ip"
-    echo -e "  NS  $TUNNEL_DOMAIN  →  ${NS_DOMAIN:-ns.yourdomain.com}"
-    echo ""
-    echo -e "${DIM}Per-user settings: Users → Show user config${NC}"
-    press_enter
+    ui_info "Per-user settings: Users → Show user config"
+    ui_pause
 }
 
-udp_counters() { # prints: InDatagrams InErrors RcvbufErrors SndbufErrors
+udp_counters() { # InDatagrams InErrors RcvbufErrors SndbufErrors
     awk '/^Udp:/ { if (!h) { for (i = 2; i <= NF; i++) k[i] = $i; h = 1 }
                    else    { for (i = 2; i <= NF; i++) v[k[i]] = $i } }
          END { print v["InDatagrams"]+0, v["InErrors"]+0, v["RcvbufErrors"]+0, v["SndbufErrors"]+0 }' /proc/net/snmp
 }
 
 view_status() {
-    show_banner
-    title_box "STATUS"
-    local svc
-    for svc in dnstt xray; do
-        if systemctl is-active --quiet "$svc"; then
-            echo -e "  ${GREEN}● $svc running${NC}"
-        elif [[ "$svc" == "xray" && "$MODE" != "vless" ]]; then
-            echo -e "  ${DIM}○ xray off (SSH mode)${NC}"
-        else
-            echo -e "  ${RED}● $svc stopped${NC}"
-        fi
-    done
-    echo ""
-    echo -e "Mode: ${CYAN}$(mode_label)${NC}   MTU: ${CYAN}$MTU${NC}   KCP window: ${CYAN}$KCP_WINDOW${NC}$([[ -f $KCP_PATCH_FLAG ]] || echo " ${YELLOW}(stock)${NC}")"
-    echo -e "Congestion control: ${CYAN}$(sysctl -n net.ipv4.tcp_congestion_control 2>/dev/null)${NC}   UDP default buffer: ${CYAN}$(( $(sysctl -n net.core.rmem_default 2>/dev/null || echo 0) / 1024 )) KB${NC}"
+    ui_header
+    ui_title "STATUS & PACKET DROPS"
+    ui_card_top "SERVICES"
+    ui_card_row "dnstt" "$(svc_badge dnstt)"
+    if [[ "$MODE" == "vless" ]]; then ui_card_row "xray" "$(svc_badge xray)"; else ui_card_row "xray" "${GRY}○ off (SSH mode)${NC}"; fi
+    ui_card_row "ssh" "$(svc_badge ssh)"
     local pid
     pid=$(systemctl show dnstt -p MainPID --value 2>/dev/null)
-    if [[ -n "$pid" && "$pid" != "0" ]]; then
-        echo -e "dnstt CPU: ${CYAN}$(ps -o %cpu= -p "$pid" | tr -d ' ')%${NC}   RAM: ${CYAN}$(ps -o rss= -p "$pid" | awk '{printf "%.1f MB", $1/1024}')${NC}"
+    if [[ "$pid" =~ ^[0-9]+$ && "$pid" != "0" ]]; then
+        ui_card_row "dnstt CPU/RAM" "$(ps -o %cpu= -p "$pid" | tr -d ' ')%  ·  $(ps -o rss= -p "$pid" | awk '{printf "%.1f MB", $1/1024}')"
     fi
+    ui_card_bottom
+    ui_card_top "TUNING"
+    ui_card_row "Mode" "$(mode_label)"
+    ui_card_row "MTU / KCP" "$MTU / $KCP_WINDOW$(kcp_note)"
+    ui_card_row "Congestion" "$(sysctl -n net.ipv4.tcp_congestion_control 2>/dev/null)"
+    ui_card_row "UDP buffer" "$(( $(sysctl -n net.core.rmem_default 2>/dev/null || echo 0) / 1024 )) KB default"
+    ui_card_bottom
     echo ""
-    echo -e "${YELLOW}UDP drops in the next 10 seconds (use while a client is downloading):${NC}"
+    ui_info "Measuring UDP for ${STATUS_SAMPLE_SECS}s — best while a phone is downloading…"
     local a b
     read -r -a a < <(udp_counters)
-    sleep 10
+    sleep "$STATUS_SAMPLE_SECS"
     read -r -a b < <(udp_counters)
-    echo -e "  Packets in:        ${CYAN}$(( b[0] - a[0] ))${NC}"
-    echo -e "  Receive-buffer drops: $( (( b[2] - a[2] > 0 )) && echo "${RED}$(( b[2] - a[2] )) ← buffers too small / CPU too slow${NC}" || echo "${GREEN}0${NC}")"
-    echo -e "  Send-buffer drops:    $( (( b[3] - a[3] > 0 )) && echo "${RED}$(( b[3] - a[3] ))${NC}" || echo "${GREEN}0${NC}")"
-    echo ""
-    echo -e "${DIM}Last dnstt log lines:${NC}"
-    tail -n 5 "$LOG_DIR/dnstt-server.log" 2>/dev/null
-    press_enter
+    local rb=$(( b[2] - a[2] )) sb=$(( b[3] - a[3] ))
+    ui_card_top "UDP (last ${STATUS_SAMPLE_SECS}s)"
+    ui_card_row "Packets in" "$(( b[0] - a[0] ))"
+    if (( rb > 0 )); then ui_card_row "Receive drops" "${RED}$rb${NC}  ← server too slow / buffers too small"
+    else ui_card_row "Receive drops" "${GRN}0${NC}"; fi
+    if (( sb > 0 )); then ui_card_row "Send drops" "${RED}$sb${NC}"; else ui_card_row "Send drops" "${GRN}0${NC}"; fi
+    ui_card_bottom
+    ui_pause
 }
 
 bandwidth_test() {
-    show_banner
-    title_box "LIVE SPEED (30 seconds)"
-    systemctl is-active --quiet dnstt || { log_error "dnstt is not running"; press_enter; return; }
-    echo -e "${WHITE}Start a download on your phone through the tunnel, then watch here.${NC}"
-    echo ""
-    local nic rx tx prx ptx peak=0 total_rx=0 i d u
+    ui_header
+    ui_title "LIVE SPEED"
+    systemctl is-active --quiet dnstt || { ui_err "dnstt is not running"; ui_pause; return; }
+    local nic
     nic=$(ip route show default 2>/dev/null | awk '{print $5; exit}')
-    [[ -z "$nic" ]] && { log_error "No network interface found"; press_enter; return; }
+    [[ -n "$nic" && -r "/sys/class/net/$nic/statistics/tx_bytes" ]] || { ui_err "No network interface found"; ui_pause; return; }
+    ui_info "Start a download on your phone through the tunnel, then watch here."
+    echo ""
+    printf '   %s%-5s %14s %14s%s\n' "$GRY" "SEC" "TO PHONE" "FROM PHONE" "$NC"
+    local rx tx prx ptx peak=0 sum=0 i d u bar
     prx=$(cat "/sys/class/net/$nic/statistics/rx_bytes")
     ptx=$(cat "/sys/class/net/$nic/statistics/tx_bytes")
-    printf "  %-5s %-16s %-16s\n" "SEC" "TO PHONE (kbps)" "FROM PHONE (kbps)"
-    for i in $(seq 1 30); do
+    for (( i = 1; i <= SPEEDTEST_SECS; i++ )); do
         sleep 1
         rx=$(cat "/sys/class/net/$nic/statistics/rx_bytes")
         tx=$(cat "/sys/class/net/$nic/statistics/tx_bytes")
-        # The server *sends* to the phone (tx) and *receives* from it (rx).
         d=$(( (tx - ptx) * 8 / 1000 ))
         u=$(( (rx - prx) * 8 / 1000 ))
         (( d > peak )) && peak=$d
-        total_rx=$(( total_rx + d ))
-        printf "  %-5s %-16s %-16s\n" "${i}s" "$d" "$u"
+        sum=$(( sum + d ))
+        printf -v bar '%*s' $(( d / 100 > 20 ? 20 : d / 100 )) ''
+        printf '   %-5s %s%9s kbps%s %9s kbps  %s%s%s\n' "${i}s" "$C1" "$d" "$NC" "$u" "$C2" "${bar// /▮}" "$NC"
         prx=$rx; ptx=$tx
     done
     echo ""
-    echo -e "Average to phone: ${GREEN}$(( total_rx / 30 )) kbps${NC}   Peak: ${GREEN}$peak kbps${NC}"
-    echo -e "${DIM}Note: this counts all server traffic, including the website side.${NC}"
-    press_enter
+    ui_card_top "RESULT"
+    ui_card_row "Average" "${GRN}$(( sum / SPEEDTEST_SECS )) kbps${NC} to phone"
+    ui_card_row "Peak" "${GRN}$peak kbps${NC}"
+    ui_card_row "Settings" "MTU $MTU · KCP $KCP_WINDOW · $(mode_label)"
+    ui_card_bottom
+    ui_info "Counts all server traffic. Compare KCP values with the same download."
+    ui_pause
 }
 
 view_logs() {
-    show_banner
-    title_box "LOGS"
-    echo "  1) dnstt server log   2) Xray log (journal)   3) manager log   4) live dnstt log"
-    local c
-    read -rp "Choice: " c
-    case $c in
-        1) less +G "$LOG_DIR/dnstt-server.log" 2>/dev/null ;;
-        2) journalctl -u xray -n 100 --no-pager ;;
-        3) less +G "$LOG_DIR/manager.log" 2>/dev/null ;;
-        4) tail -f "$LOG_DIR/dnstt-server.log" ;;
+    ui_header
+    ui_title "LOGS"
+    ui_item 1 "dnstt server log"
+    ui_item 2 "Xray log"
+    ui_item 3 "Install log"
+    ui_item 4 "Manager log"
+    ui_item 5 "Live dnstt log" "Ctrl+C to stop"
+    echo ""
+    ui_ask "Choose (Enter = back)"
+    case $REPLY in
+        1) tail -n 40 "$LOG_DIR/dnstt-server.log" 2>/dev/null || ui_info "Empty"; ui_pause ;;
+        2) journalctl -u xray -n 40 --no-pager 2>/dev/null; ui_pause ;;
+        3) tail -n 60 "$STEP_LOG" 2>/dev/null || ui_info "Empty"; ui_pause ;;
+        4) tail -n 40 "$LOG_DIR/manager.log" 2>/dev/null || ui_info "Empty"; ui_pause ;;
+        5) tail -f "$LOG_DIR/dnstt-server.log" ;;
     esac
 }
 
 restart_services() {
-    is_installed || { log_error "Not installed"; press_enter; return; }
+    ui_header
+    ui_title "RESTART SERVICES"
+    is_installed || { ui_err "Not installed"; ui_pause; return; }
     restart_tunnel
-    systemctl restart ssh 2>/dev/null || systemctl restart sshd 2>/dev/null
-    press_enter
+    systemctl restart ssh 2>/dev/null || systemctl restart sshd 2>/dev/null || true
+    ui_ok "SSH restarted"
+    ui_pause
 }
 
 uninstall_all() {
-    show_banner
-    title_box "UNINSTALL"
-    local c
-    read -rp "Type 'yes' to remove dnstt, Xray, settings and tunnel users: " c
-    [[ "$c" == "yes" ]] || { echo "Cancelled"; sleep 1; return; }
+    ui_header
+    ui_title "UNINSTALL"
+    ui_warn "This removes dnstt, Xray, all settings and all tunnel users."
+    ui_confirm "Are you sure?" N || { ui_info "Cancelled"; ui_pause; return; }
+    ui_ask "Type UNINSTALL to confirm"
+    [[ "$REPLY" == "UNINSTALL" ]] || { ui_info "Cancelled"; ui_pause; return; }
+    echo ""
     systemctl disable --now dnstt slowdns-iptables iptables-restore-dnstt >/dev/null 2>&1 || true
     rm -f /etc/systemd/system/dnstt.service "$IPT_RESTORE_UNIT" /etc/systemd/system/iptables-restore-dnstt.service
+    ui_ok "dnstt service removed"
     if [[ -x "$XRAY_BIN" ]]; then
-        bash -c "$(curl -fsSL "$XRAY_INSTALLER")" @ remove --purge >/dev/null 2>&1 || systemctl disable --now xray >/dev/null 2>&1
+        bash -c "$(curl -fsSL "$XRAY_INSTALLER")" @ remove --purge >/dev/null 2>&1 || systemctl disable --now xray >/dev/null 2>&1 || true
+        ui_ok "Xray removed"
     fi
     while IFS='|' read -r type name _; do
-        [[ "$type" == "ssh" && -n "$name" ]] && { pkill -KILL -u "$name" 2>/dev/null; userdel -r "$name" 2>/dev/null || userdel "$name" 2>/dev/null; }
+        if [[ "$type" == "ssh" && -n "$name" ]]; then
+            pkill -KILL -u "$name" 2>/dev/null || true
+            userdel -r "$name" 2>/dev/null || userdel "$name" 2>/dev/null || true
+        fi
     done < "$USER_DB"
+    ui_ok "Tunnel users removed"
     ipt_remove_all raw PREROUTING -p udp --dport 53 -j NOTRACK
     ipt_remove_all raw OUTPUT -p udp --sport 53 -j NOTRACK
     ipt_remove_all nat PREROUTING -p udp --dport 53 -j REDIRECT --to-ports 5300
-    rm -f "$IPT_RULES" "$SYSCTL_FILE" "$LIMITS_FILE" "$SSHD_DROPIN" "$CRON_FILE" /etc/modules-load.d/slowdns.conf /etc/logrotate.d/dnstt
-    rm -f /etc/sysctl.d/99-dnstt-ultra-v2.conf /etc/sysctl.d/99-dnstt-512b-tunnel.conf /etc/security/limits.d/99-dnstt-ultra-v2.conf
-    rm -f "$DNSTT_SERVER" "$DNSTT_CLIENT"
+    ipt_remove_all filter INPUT -p udp --dport 53 -j ACCEPT
+    ipt_remove_all filter INPUT -p udp --dport 5300 -j ACCEPT
+    # (the SSH accept rule is kept on purpose, so you can never lock yourself out)
+    rm -f "$IPT_RULES" "$SYSCTL_FILE" "$LIMITS_FILE" "$SSHD_DROPIN" "$CRON_FILE" \
+          /etc/modules-load.d/slowdns.conf /etc/logrotate.d/dnstt \
+          /etc/sysctl.d/99-dnstt-ultra-v2.conf /etc/sysctl.d/99-dnstt-512b-tunnel.conf \
+          /etc/security/limits.d/99-dnstt-ultra-v2.conf "$DNSTT_SERVER" "$DNSTT_CLIENT"
     rm -rf "$INSTALL_DIR" "$DATA_DIR" "$LOG_DIR"
-    # Give DNS back to the system
+    ui_ok "Settings, tuning and firewall rules removed"
     chattr -i /etc/resolv.conf 2>/dev/null || true
-    if systemctl list-unit-files systemd-resolved.service >/dev/null 2>&1; then
+    if systemctl list-unit-files systemd-resolved.service 2>/dev/null | grep -q systemd-resolved; then
         systemctl enable --now systemd-resolved >/dev/null 2>&1 || true
         [[ -e /run/systemd/resolve/stub-resolv.conf ]] && ln -sf /run/systemd/resolve/stub-resolv.conf /etc/resolv.conf
     fi
-    systemctl restart ssh 2>/dev/null || systemctl restart sshd 2>/dev/null
-    systemctl daemon-reload
+    ui_ok "System DNS restored"
+    systemctl restart ssh 2>/dev/null || systemctl restart sshd 2>/dev/null || true
+    systemctl daemon-reload 2>/dev/null || true
     sysctl --system >/dev/null 2>&1 || true
-    log_success "Uninstalled"
-    sleep 2
+    rm -f /usr/local/bin/menu /usr/local/bin/slowdns /usr/local/bin/dnstt-menu 2>/dev/null || true
+    echo ""
+    ui_ok "${WHT}SlowDNS Manager fully uninstalled.${NC}"
+    echo ""
     exit 0
 }
 
@@ -1189,37 +1379,41 @@ uninstall_all() {
 
 users_menu() {
     while true; do
-        show_banner
-        title_box "USERS"
-        echo -e "  ${GREEN}1)${NC} Add V2Ray (VLESS) user"
-        echo -e "  ${GREEN}2)${NC} Add SSH user"
-        echo -e "  ${CYAN}3)${NC} List users"
-        echo -e "  ${CYAN}4)${NC} Show user config"
-        echo -e "  ${YELLOW}5)${NC} Renew user"
-        echo -e "  ${RED}6)${NC} Delete user"
-        echo -e "  ${WHITE}0)${NC} Back"
+        ui_header
+        ui_statusbar
+        ui_title "USERS"
+        ui_item 1 "Add V2Ray user" "VLESS · UUID" "$C2"
+        ui_item 2 "Add SSH user" "username · password" "$C3"
+        ui_item 3 "List users"
+        ui_item 4 "Show user config" "settings for HTTP Custom"
+        ui_item 5 "Renew user"
+        ui_item 6 "Delete user" "" "$RED"
+        ui_item 0 "Back" "" "$GRY"
         echo ""
-        read -rp "Choice: " c
-        case $c in
+        ui_ask "Choose"
+        case $REPLY in
             1) add_vless_user ;; 2) add_ssh_user ;; 3) list_users ;;
-            4) show_user ;; 5) renew_user ;; 6) delete_user ;; 0) return ;;
+            4) show_user ;; 5) renew_user ;; 6) delete_user ;; 0|"") return ;;
         esac
     done
 }
 
-speed_menu() {
+settings_menu() {
     while true; do
-        show_banner
-        title_box "SPEED SETTINGS"
-        echo -e "  ${GREEN}1)${NC} KCP window  (now $KCP_WINDOW)  ${GREEN}← biggest speed lever${NC}"
-        echo -e "  ${CYAN}2)${NC} MTU         (now $MTU)"
-        echo -e "  ${CYAN}3)${NC} Re-apply network tuning"
-        echo -e "  ${WHITE}0)${NC} Back"
+        ui_header
+        ui_statusbar
+        ui_title "SPEED & SETTINGS"
+        ui_item 1 "KCP window" "now $KCP_WINDOW · biggest speed lever" "$GRN"
+        ui_item 2 "MTU" "now $MTU"
+        ui_item 3 "Client DNS resolver" "now $CLIENT_DNS"
+        ui_item 4 "Re-apply network tuning"
+        ui_item 0 "Back" "" "$GRY"
         echo ""
-        read -rp "Choice: " c
-        case $c in
-            1) change_kcp_window ;; 2) change_mtu ;;
-            3) apply_system_tuning; press_enter ;; 0) return ;;
+        ui_ask "Choose"
+        case $REPLY in
+            1) change_kcp_window ;; 2) change_mtu ;; 3) change_client_dns ;;
+            4) echo ""; run_step "Network tuning" apply_system_tuning; ui_pause ;;
+            0|"") return ;;
         esac
     done
 }
@@ -1227,42 +1421,37 @@ speed_menu() {
 main_menu() {
     while true; do
         load_settings
-        show_banner
-        if is_installed; then
-            local st
-            systemctl is-active --quiet dnstt && st="${GREEN}● RUNNING${NC}" || st="${RED}● STOPPED${NC}"
-            echo -e "  $st   ${WHITE}$(mode_label)${NC}   ${DIM}MTU $MTU • KCP $KCP_WINDOW • $TUNNEL_DOMAIN${NC}"
-        else
-            echo -e "  ${YELLOW}Not installed yet — choose 1${NC}"
-        fi
+        ui_header big
+        ui_statusbar
+        ui_section "SETUP"
+        ui_item 1 "Install / Reinstall" "build & configure everything" "$GRN"
+        ui_item 2 "Users" "add · list · renew · delete"
+        ui_item 3 "Tunnel mode" "V2Ray ⇄ SSH"
+        ui_item 4 "Speed & settings" "KCP window · MTU · DNS"
+        ui_section "MONITOR"
+        ui_item 5 "Server info" "domains · key · DNS records"
+        ui_item 6 "Status & packet drops"
+        ui_item 7 "Live speed test"
+        ui_item 8 "Logs"
+        ui_section "SYSTEM"
+        ui_item 9 "Restart services"
+        ui_item 10 "Uninstall" "" "$RED"
+        ui_item 0 "Exit" "" "$GRY"
         echo ""
-        echo -e "  ${GREEN}1)${NC} 🚀 Install / Reinstall"
-        echo -e "  ${GREEN}2)${NC} 👥 Users"
-        echo -e "  ${CYAN}3)${NC} 🔀 Tunnel mode (V2Ray / SSH)"
-        echo -e "  ${CYAN}4)${NC} ⚡ Speed settings (KCP window, MTU)"
-        echo -e "  ${CYAN}5)${NC} 📋 Server info"
-        echo -e "  ${YELLOW}6)${NC} 📊 Status + packet drops"
-        echo -e "  ${YELLOW}7)${NC} 📈 Live speed test"
-        echo -e "  ${YELLOW}8)${NC} 📜 Logs"
-        echo -e "  ${BLUE}9)${NC} 🔄 Restart services"
-        echo -e "  ${RED}10)${NC} 🗑  Uninstall"
-        echo -e "  ${WHITE}0)${NC} Exit"
-        echo ""
-        echo -e "${DIM}v$VERSION • Created By THE KING 👑 💯${NC}"
-        read -rp "Choice: " c
-        case $c in
-            1) setup_all ;; 2) users_menu ;; 3) switch_mode ;; 4) speed_menu ;;
+        ui_ask "Choose an option"
+        case $REPLY in
+            1) setup_all ;; 2) users_menu ;; 3) switch_mode ;; 4) settings_menu ;;
             5) show_server_info ;; 6) view_status ;; 7) bandwidth_test ;; 8) view_logs ;;
             9) restart_services ;; 10) uninstall_all ;;
-            0) echo -e "${GREEN}Bye 👑${NC}"; exit 0 ;;
+            0) echo ""; printf '  %sGoodbye%s 👑\n\n' "$C1" "$NC"; exit 0 ;;
         esac
     done
 }
 
 create_menu_command() {
-    local self
+    local self cmd
     self=$(readlink -f "$0")
-    local cmd
+    [[ -f "$self" ]] || return 0
     for cmd in menu slowdns dnstt-menu; do
         # install.sh makes these symlinks to the script itself — never write through them
         [[ "$(readlink -f "/usr/local/bin/$cmd" 2>/dev/null)" == "$self" ]] && continue
@@ -1273,6 +1462,7 @@ create_menu_command() {
 }
 
 main() {
+    setup_colors
     check_root
     check_os
     init_dirs
@@ -1281,6 +1471,7 @@ main() {
         cron_expire
         exit 0
     fi
+    trap 'tput cnorm 2>/dev/null; echo; exit 130' INT
     create_menu_command 2>/dev/null || true
     main_menu
 }

@@ -1,4 +1,4 @@
-# SlowDNS Manager v9 — DNSTT + V2Ray (VLESS)
+# SlowDNS Manager v9.1 — DNSTT + V2Ray (VLESS)
 
 **Created By THE KING 👑 💯**
 
@@ -51,11 +51,25 @@ Realistic expectations: DNS tunnels are slow by nature. Through a carrier that o
 9. Restart services
 10. Uninstall (also gives port 53 / DNS back to the system)
 
-## Client (HTTP Custom, V2Ray mode)
+## Server requirements
 
-*Users → Show user config* prints everything:
-- SlowDNS NS (tunnel domain), public key, DNS resolver
-- VLESS UUID, WebSocket path, and a `vless://` link to import
+- A **separate VPS** (never your website server: this script takes over port 53, the firewall and SSH settings)
+- Ubuntu 22.04 / 24.04 or Debian 12, **KVM** virtualization, 1 vCPU / 1 GB RAM is enough
+- Public IPv4, and **UDP port 53 open** in the provider's firewall / security group
+- A domain where you can add an A record and an NS record
+
+## Client setup — HTTP Custom (V2Ray mode)
+
+On the server: **Users → Add V2Ray user**. The card it prints has everything below.
+
+1. **V2Ray part** — enable *V2Ray* in HTTP Custom, open the V2Ray settings and either import the `vless://` link from the clipboard or fill in:
+   VLESS · address `127.0.0.1` · port `443` · UUID · encryption `none` · network `ws` · path · host = tunnel domain · TLS off
+2. **SlowDNS part** — turn on *SlowDNS* (DNS method) and set:
+   DNS `udp://169.255.187.58:53` (your carrier DNS) · NS = tunnel domain (`t.yourdomain.com`) · Public key from the card
+3. If your version has a **KCP window** field, use the same value as the server (default 512).
+4. Connect and watch the log. Button names differ a little between HTTP Custom versions.
+
+The client DNS shown in configs can be changed in **Speed & settings → Client DNS resolver**.
 
 ## Changes from v8
 

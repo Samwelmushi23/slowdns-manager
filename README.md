@@ -82,12 +82,12 @@ Full step-by-step guide: **[docs/INSTALL.md](docs/INSTALL.md)**
 
 <table>
   <tr>
-    <td width="50%"><img src="assets/screenshots/main-menu.png" alt="Main menu"><p align="center"><sub>Main menu with live status</sub></p></td>
-    <td width="50%"><img src="assets/screenshots/install.png" alt="Installation"><p align="center"><sub>One-pass installation</sub></p></td>
+    <td width="50%" valign="top"><img src="assets/screenshots/main-menu.png" alt="Main menu"><p align="center"><sub>Main menu with live status</sub></p></td>
+    <td width="50%" valign="top"><img src="assets/screenshots/install.png" alt="Installation"><p align="center"><sub>One-pass installation</sub></p></td>
   </tr>
   <tr>
-    <td width="50%"><img src="assets/screenshots/user-config.png" alt="User config"><p align="center"><sub>Ready-made HTTP Custom settings</sub></p></td>
-    <td width="50%"><img src="assets/screenshots/status.png" alt="Status"><p align="center"><sub>Status and UDP packet drops</sub></p></td>
+    <td width="50%" valign="top"><img src="assets/screenshots/user-config.png" alt="User config"><p align="center"><sub>Ready-made HTTP Custom settings</sub></p></td>
+    <td width="50%" valign="top"><img src="assets/screenshots/status.png" alt="Status"><p align="center"><sub>Status and UDP packet drops</sub></p></td>
   </tr>
 </table>
 

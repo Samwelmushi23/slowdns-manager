@@ -1,5 +1,13 @@
 # Changelog
 
+## 9.3.1 — 2026-12-14
+
+### Fixed
+- **"Xray rejected the new config"** on new Xray versions (26.x): the config was tested from a temp file
+  without a `.json` ending, which Xray refuses ("Failed to get format"). The config itself was valid.
+  V2Ray users were saved but not loaded into Xray. Run **9 › Restart services** after updating to load them.
+- When Xray rejects a config, its real error is now shown and written to the manager log
+
 ## 9.3.0 — 2026-12-14
 
 ### Changed

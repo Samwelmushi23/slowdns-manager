@@ -23,7 +23,7 @@ if locale -a 2>/dev/null | grep -qiE '^c\.utf-?8$'; then
     export LC_ALL=C.UTF-8
 fi
 
-VERSION="9.3.0"
+VERSION="9.3.1"
 
 #============================================
 # PATHS & DEFAULTS
@@ -635,14 +635,19 @@ apply_xray_config() {
     [[ -x "$XRAY_BIN" ]] || return 0
     mkdir -p "$(dirname "$XRAY_CONFIG")"
     local tmp strip='del(.inbounds[0].settings.clients[] | select(.email=="placeholder-no-users"))'
-    tmp=$(mktemp)
+    # The .json ending matters: Xray picks the config format from the file name
+    # and refuses a file without one ("Failed to get format").
+    tmp=$(mktemp /tmp/slowdns-xray-XXXXXX.json)
     xray_config_json > "$tmp" || { rm -f "$tmp"; return 1; }
-    if [[ -f "$XRAY_CONFIG" ]] && diff -q <(jq "$strip" "$tmp") <(jq "$strip" "$XRAY_CONFIG" 2>/dev/null) >/dev/null; then
+    if [[ -f "$XRAY_CONFIG" ]] && diff -q <(jq "$strip" "$tmp" 2>/dev/null) <(jq "$strip" "$XRAY_CONFIG" 2>/dev/null) >/dev/null; then
         rm -f "$tmp"
     else
-        if ! "$XRAY_BIN" run -test -config "$tmp" >/dev/null 2>&1; then
+        local test_out
+        if ! test_out=$("$XRAY_BIN" run -test -format json -config "$tmp" 2>&1); then
             rm -f "$tmp"
             ui_err "Xray rejected the new config (kept the old one)"
+            logf "Xray config test: $(printf '%s' "$test_out" | tail -n 1)"
+            printf '  %s%s%s\n' "$GRY" "$(printf '%s' "$test_out" | tail -n 1)" "$NC"
             return 1
         fi
         mv "$tmp" "$XRAY_CONFIG"

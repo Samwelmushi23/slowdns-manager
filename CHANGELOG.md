@@ -1,5 +1,19 @@
 # Changelog
 
+## 9.3.7 — 2026-12-15
+
+### Fixed
+- **Back to `127.0.0.1:443` in the VLESS link and card** (9.3.5 used `172.0.0.1`). Xray 26, which new
+  HTTP Custom versions include, refuses VLESS without TLS to a non-private address:
+  "vless without TLS or other encryption is prohibited unless the server address is a private IP or
+  domain". `172.0.0.1` is not private, so V2Ray could not even start. Tested with Xray 26.11.9:
+  `127.0.0.1`, `10.0.0.1`, `172.16.0.1`, `192.168.0.1` and `localhost` load; `172.0.0.1` is refused.
+
+### Added
+- `slowdns --selftest` in V2Ray mode now also runs a real Xray VLESS client built from the same
+  settings as the share link (UUID, WS path, host, no TLS) and loads a page through the whole chain:
+  resolver → dnstt → Xray. It reports "VLESS link settings work" or shows why not.
+
 ## 9.3.6 — 2026-12-15
 
 ### Fixed

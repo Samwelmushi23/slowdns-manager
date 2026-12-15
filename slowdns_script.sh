@@ -23,7 +23,7 @@ if locale -a 2>/dev/null | grep -qiE '^c\.utf-?8$'; then
     export LC_ALL=C.UTF-8
 fi
 
-VERSION="9.3.6"
+VERSION="9.3.7"
 
 #============================================
 # PATHS & DEFAULTS
@@ -1217,7 +1217,7 @@ print_user_config() {
         ui_card_head "V2RAY · VLESS"
         ui_card_row "Network" "WebSocket · TLS off"
         ui_card_row "Path" "$WS_PATH"
-        ui_card_row "Address" "172.0.0.1:443"
+        ui_card_row "Address" "127.0.0.1:443"
     else
         ui_card_head "SSH"
         ui_card_row "User" "$name"
@@ -1234,7 +1234,7 @@ print_user_config() {
     if [[ "$type" == "vless" ]]; then
         ui_copy "UUID" "$secret"
         ui_copy "VLESS link ${GRY}(V2Ray › Import)${NC}" \
-            "vless://$secret@172.0.0.1:443?encryption=none&security=none&type=ws&host=$TUNNEL_DOMAIN&path=$(urlencode "$WS_PATH")#$(urlencode "$name")"
+            "vless://$secret@127.0.0.1:443?encryption=none&security=none&type=ws&host=$TUNNEL_DOMAIN&path=$(urlencode "$WS_PATH")#$(urlencode "$name")"
     else
         ui_copy "SSH account" "$SERVER_IP:$SSH_PORT@$name:$secret"
     fi
@@ -1568,6 +1568,37 @@ uninstall_all() {
 # the same path a phone uses: resolver -> NS record -> dnstt -> Xray/SSH.
 #============================================
 
+# Run an Xray VLESS client with the share-link settings against the local tunnel
+# port and fetch a page through it. Prints: ok | no-user | bad-cfg MSG | http CODE
+self_test_vless_client() {
+    local tport="$1" sport=17854 uuid cfg xpid code msg
+    uuid=$(awk -F'|' '$1=="vless" {print $3; exit}' "$USER_DB" 2>/dev/null)
+    [[ -n "$uuid" ]] || { echo "no-user"; return; }
+    cfg=$(mktemp /tmp/slowdns-client-XXXXXX.json)
+    jq -n --arg id "$uuid" --arg path "$WS_PATH" --arg host "$TUNNEL_DOMAIN" \
+          --argjson tport "$tport" --argjson sport "$sport" '
+    {
+      log: {loglevel: "warning"},
+      inbounds: [{listen: "127.0.0.1", port: $sport, protocol: "socks", settings: {udp: false}}],
+      outbounds: [{
+        protocol: "vless",
+        settings: {address: "127.0.0.1", port: $tport, id: $id, encryption: "none"},
+        streamSettings: {network: "ws", security: "none", wsSettings: {path: $path, host: $host}}
+      }]
+    }' > "$cfg"
+    if ! msg=$("$XRAY_BIN" run -test -format json -config "$cfg" 2>&1); then
+        rm -f "$cfg"; echo "bad-cfg $(printf '%s' "$msg" | tail -n 1)"; return
+    fi
+    "$XRAY_BIN" run -format json -config "$cfg" > /tmp/slowdns-selftest-xray.log 2>&1 &
+    xpid=$!
+    sleep 2
+    code=$(curl -s -m 90 --noproxy '' -o /dev/null -w '%{http_code}' --socks5-hostname "127.0.0.1:$sport" \
+           http://www.gstatic.com/generate_204 2>/dev/null)
+    kill "$xpid" 2>/dev/null; wait "$xpid" 2>/dev/null
+    rm -f "$cfg"
+    if [[ "$code" == "204" ]]; then echo "ok"; else echo "http ${code:-000}"; fi
+}
+
 self_test() {
     local resolver="${1:-8.8.8.8}" port=17853 log="/tmp/slowdns-selftest.log"
     local pid line target ok=1
@@ -1599,11 +1630,25 @@ self_test() {
         read -r -t 60 line <&3 || true
         exec 3<&- 3>&-
     fi
-    kill "$pid" 2>/dev/null; wait "$pid" 2>/dev/null
     line="${line%$'\r'}"
+    # V2Ray mode: also run a real VLESS client built from the same settings as the
+    # share link (127.0.0.1:443 -> here the local tunnel port, UUID, WS path, host,
+    # no TLS) and load a page through the whole chain.
+    local vless_res=""
+    if [[ "$MODE" == "vless" && "$line" == "HTTP/1.1 101"* ]]; then
+        vless_res=$(self_test_vless_client "$port")
+    fi
+    kill "$pid" 2>/dev/null; wait "$pid" 2>/dev/null
     echo ""
     if [[ "$MODE" == "vless" && "$line" == "HTTP/1.1 101"* ]]; then
         ui_ok "Tunnel works end to end: $line"
+        case "$vless_res" in
+            ok)       ui_ok "VLESS link settings work: a page loaded through V2Ray + the tunnel" ;;
+            no-user)  ui_info "Add a V2Ray user (menu 2) to test the VLESS link too" ;;
+            bad-cfg*) ui_err "Xray refused the client settings: ${vless_res#bad-cfg }"; ok=0 ;;
+            *)        ui_err "VLESS client could not load a page through the tunnel (${vless_res})"; ok=0
+                      echo "  --- xray client ---"; tail -n 5 /tmp/slowdns-selftest-xray.log 2>/dev/null | sed 's/^/  /' ;;
+        esac
     elif [[ "$MODE" != "vless" && "$line" == SSH-* ]]; then
         ui_ok "Tunnel works end to end: $line"
     else

@@ -23,7 +23,7 @@ if locale -a 2>/dev/null | grep -qiE '^c\.utf-?8$'; then
     export LC_ALL=C.UTF-8
 fi
 
-VERSION="9.3.5"
+VERSION="9.3.6"
 
 #============================================
 # PATHS & DEFAULTS
@@ -645,7 +645,7 @@ xray_config_json() {
         {tag: "direct", protocol: "freedom", settings: {domainStrategy: "UseIPv4"}},
         {tag: "block", protocol: "blackhole"}
       ],
-      policy: {levels: {"0": {handshake: 8, connIdle: 600, uplinkOnly: 5, downlinkOnly: 10, bufferSize: 64}}}
+      policy: {levels: {"0": {handshake: 60, connIdle: 600, uplinkOnly: 5, downlinkOnly: 10, bufferSize: 64}}}
     }'
 }
 

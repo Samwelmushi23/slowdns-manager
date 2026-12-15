@@ -1,5 +1,11 @@
 # Changelog
 
+## 9.3.6 — 2026-12-15
+
+### Fixed
+- Xray now allows 60 s (was 8 s) for a client to finish the WebSocket + VLESS handshake.
+  Over a DNS tunnel each round trip can take a few seconds, so 8 s could drop slow connections.
+
 ## 9.3.5 — 2026-12-15
 
 ### Fixed

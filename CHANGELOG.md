@@ -1,5 +1,16 @@
 # Changelog
 
+## 9.3.8 — 2026-12-15
+
+### Improved
+- **Xray blocks QUIC (UDP 443).** YouTube, Chrome and Google apps try QUIC first; through a
+  512-byte DNS tunnel QUIC stalls and keeps retrying. With it blocked they fall back to normal
+  TCP at once, which loads much better over SlowDNS. Other UDP (DNS, calls, games) still works.
+
+### Tested
+- V2Ray (VLESS + WS) over DNSTT works with **DarkTunnel**: Tunnel Type VLess, transport plain
+  Websocket (not SSL/TLS), Inject Config Mode Dnstt, empty payload.
+
 ## 9.3.7 — 2026-12-15
 
 ### Fixed

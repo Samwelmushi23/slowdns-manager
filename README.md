@@ -3,7 +3,7 @@
 </p>
 
 <p align="center">
-  <img src="https://img.shields.io/badge/version-9.3.7-38bdf8?style=for-the-badge" alt="Version 9.3.7">
+  <img src="https://img.shields.io/badge/version-9.3.8-38bdf8?style=for-the-badge" alt="Version 9.3.8">
   <img src="https://img.shields.io/badge/Debian%20%7C%20Ubuntu-supported-a78bfa?style=for-the-badge&logo=linux&logoColor=white" alt="Debian | Ubuntu">
   <a href="https://github.com/Samwelmushi23/slowdns-manager/actions/workflows/shellcheck.yml"><img src="https://img.shields.io/github/actions/workflow/status/Samwelmushi23/slowdns-manager/shellcheck.yml?branch=main&label=ShellCheck&style=for-the-badge" alt="ShellCheck"></a>
   <img src="https://img.shields.io/badge/license-MIT-22c55e?style=for-the-badge" alt="MIT License">

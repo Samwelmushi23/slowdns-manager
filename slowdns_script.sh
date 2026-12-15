@@ -23,7 +23,7 @@ if locale -a 2>/dev/null | grep -qiE '^c\.utf-?8$'; then
     export LC_ALL=C.UTF-8
 fi
 
-VERSION="9.3.7"
+VERSION="9.3.8"
 
 #============================================
 # PATHS & DEFAULTS
@@ -645,6 +645,9 @@ xray_config_json() {
         {tag: "direct", protocol: "freedom", settings: {domainStrategy: "UseIPv4"}},
         {tag: "block", protocol: "blackhole"}
       ],
+      # Block QUIC (UDP 443). Over a DNS tunnel QUIC stalls; YouTube, Chrome and
+      # most apps then fall back to TCP, which is much faster through the tunnel.
+      routing: {rules: [{type: "field", network: "udp", port: "443", outboundTag: "block"}]},
       policy: {levels: {"0": {handshake: 60, connIdle: 600, uplinkOnly: 5, downlinkOnly: 10, bufferSize: 64}}}
     }'
 }

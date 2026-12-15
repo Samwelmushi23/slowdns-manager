@@ -1,5 +1,16 @@
 # Changelog
 
+## 9.4.0 — 2026-12-15
+
+### Faster
+- **dnstt fills each DNS reply to the space really left.** dnstt sized every reply for the worst
+  case, a 255-byte query name, which left only ~215 bytes of data in a 512-byte reply
+  ("effective MTU 215"). Polls and ACKs from the phone are much shorter, so their replies can carry
+  roughly twice as much. Replies never go above `-mtu` (512), and the wire format is unchanged, so
+  every dnstt client (DarkTunnel, HTTP Custom, HTTP Injector) reads them as before.
+- Existing servers: `slowdns --step dnstt` then `systemctl restart dnstt` (`slowdns --check` shows
+  the rebuild is needed).
+
 ## 9.3.8 — 2026-12-15
 
 ### Improved

@@ -23,7 +23,7 @@ if locale -a 2>/dev/null | grep -qiE '^c\.utf-?8$'; then
     export LC_ALL=C.UTF-8
 fi
 
-VERSION="9.3.8"
+VERSION="9.4.0"
 
 #============================================
 # PATHS & DEFAULTS
@@ -55,6 +55,7 @@ DNSTT_MODULE="www.bamsoftware.com/git/dnstt.git"
 # dnstt release to build. v1.20220208.0 is the release SlowDNS apps (HTTP Custom,
 # etc.) are made for; newer ones changed the handshake. Override: DNSTT_VERSION=latest
 DNSTT_VERSION="${DNSTT_VERSION:-v1.20220208.0}"
+DNSTT_BUILD_ID="${DNSTT_VERSION}+fill1"   # bump when the source patches change
 XRAY_INSTALLER="https://github.com/XTLS/Xray-install/raw/main/install-release.sh"
 
 STATUS_SAMPLE_SECS="${SLOWDNS_SAMPLE_SECS:-10}"
@@ -560,6 +561,36 @@ patch_dnstt_compat() {
     return 0
 }
 
+# dnstt sizes every DNS reply for the worst case (a 255-byte query name), which
+# leaves ~215 bytes of data in a 512-byte reply. Most queries (polls, ACKs) are
+# far shorter, so fill each reply up to the space that is really left, still
+# never above -mtu. Same wire format: any dnstt client reads it.
+patch_dnstt_fill() {
+    local f="$1/dnstt-server/main.go" snip
+    [[ -f "$f" ]] || return 0
+    grep -q 'slowdns-manager: fill' "$f" && return 0
+    grep -q 'limit := maxEncodedPayload$' "$f" || return 0
+    snip=$(mktemp)
+    cat > "$snip" << 'GOEOF'
+			// slowdns-manager: fill this reply to the space really left
+			rec.Resp.Answer[0].Data = dns.EncodeRDataTXT(nil)
+			if b, err := rec.Resp.WireFormat(); err == nil {
+				t := maxUDPPayload - (len(b) - 1)
+				n := t - 1
+				for n > 0 && n+n/255+1 > t {
+					n--
+				}
+				if n > limit {
+					limit = n
+				}
+			}
+GOEOF
+    awk -v snip="$snip" '{ print } /limit := maxEncodedPayload$/ && !done { while ((getline l < snip) > 0) print l; done = 1 }' \
+        "$f" > "$f.new" && mv "$f.new" "$f"
+    rm -f "$snip"
+    grep -q 'slowdns-manager: fill' "$f"
+}
+
 go_build() { # pkgdir output
     (cd "$1" && CGO_ENABLED=0 GOTOOLCHAIN=auto go build -trimpath -ldflags="-s -w" -o "$2" .)
 }
@@ -571,6 +602,7 @@ build_dnstt() {
     fetch_dnstt_source "$src" || { echo "Could not download dnstt source"; return 1; }
     rm -f "$KCP_PATCH_FLAG" "$COMPAT_FLAG"
     patch_dnstt_compat "$src"
+    patch_dnstt_fill "$src" || echo "fill patch not applied (unknown dnstt source)"
     if patch_dnstt_source "$src" && go_build "$src/dnstt-server" "$DNSTT_SERVER"; then
         touch "$KCP_PATCH_FLAG"
         echo "dnstt-server built with adjustable KCP window"
@@ -578,12 +610,13 @@ build_dnstt() {
         echo "KCP patch not usable on this dnstt version — building stock dnstt"
         fetch_dnstt_source "$src" || return 1
         patch_dnstt_compat "$src"
+        patch_dnstt_fill "$src" || true
         go_build "$src/dnstt-server" "$DNSTT_SERVER" || return 1
     fi
     go_build "$src/dnstt-client" "$DNSTT_CLIENT" || true
     chmod +x "$DNSTT_SERVER" "$DNSTT_CLIENT" 2>/dev/null || true
     rm -rf "$src"
-    [[ -x "$DNSTT_SERVER" ]] && echo "$DNSTT_VERSION" > "$COMPAT_FLAG"
+    [[ -x "$DNSTT_SERVER" ]] && echo "$DNSTT_BUILD_ID" > "$COMPAT_FLAG"
     [[ -x "$DNSTT_SERVER" ]]
 }
 
@@ -968,7 +1001,7 @@ setup_all() {
 
     # dnstt already built (e.g. with: slowdns --step dnstt) — rebuilding takes minutes
     local rebuild="yes"
-    if [[ -x "$DNSTT_SERVER" && -f "$KCP_PATCH_FLAG" && "$(cat "$COMPAT_FLAG" 2>/dev/null)" == "$DNSTT_VERSION" ]]; then
+    if [[ -x "$DNSTT_SERVER" && -f "$KCP_PATCH_FLAG" && "$(cat "$COMPAT_FLAG" 2>/dev/null)" == "$DNSTT_BUILD_ID" ]]; then
         echo ""
         ui_info "dnstt is already built with the KCP patch."
         ui_confirm "Rebuild dnstt anyway?" N || rebuild="no"
@@ -1697,7 +1730,7 @@ step_done() {
                 command -v "$c" >/dev/null 2>&1 || return 1
             done ;;
         go)     [[ -x /usr/local/go/bin/go ]] || command -v go >/dev/null 2>&1 ;;
-        dnstt)  [[ -x "$DNSTT_SERVER" && "$(cat "$COMPAT_FLAG" 2>/dev/null)" == "$DNSTT_VERSION" ]] ;;
+        dnstt)  [[ -x "$DNSTT_SERVER" && "$(cat "$COMPAT_FLAG" 2>/dev/null)" == "$DNSTT_BUILD_ID" ]] ;;
         xray)   [[ -x "$XRAY_BIN" ]] ;;
         tuning) [[ -f "$SYSCTL_FILE" ]] ;;
         ssh)    [[ -f "$SSHD_DROPIN" ]] ;;
